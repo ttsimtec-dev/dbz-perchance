@@ -28,13 +28,14 @@
 //  v1.3.0 (M3c): the engine is public (dbz-perchance/code/), so it holds no explicit words:
 //  extra lower-body words come from CFG.lowerWords (private character config). The engine can be
 //  loaded from jsDelivr by build.py's loader (it only needs `oc` and `CFG` in scope).
+//  v1.3.1: /ping also lists other shared modules (globalThis.dbzModules, e.g. chat-style).
 //  Reason: /pic pictures were flatter and lost the scene
 //  compared with hand-written prompts (test 2, 2026-12-16).
 //  build.py puts characters/<id>/images.js (the CFG) in front of this file.
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.3.0";
+const ENGINE_VERSION = "1.3.1";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -478,7 +479,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     removeMessage(message);
     if (cmd === "ping") {
       const dbz = ((oc.character.customData || {}).PUBLIC || {}).dbz || {};
-      sys(`✅ Działa. Postać: **${CFG.main} v${dbz.version || "?"}** · obrazy (images.js): ${CFG.version} · silnik obrazów: v${ENGINE_VERSION}${dbz.engine && dbz.engine !== "inline" ? ` (z GitHuba, ${dbz.engine})` : ""} · ostrzeżenia CFG: ${checkConfig().length}`);
+      sys(`✅ Działa. Postać: **${CFG.main} v${dbz.version || "?"}** · obrazy (images.js): ${CFG.version} · silnik obrazów: v${ENGINE_VERSION}${dbz.engine && dbz.engine !== "inline" ? ` (z GitHuba, ${dbz.engine})` : ""}${Object.entries(globalThis.dbzModules || {}).map(([n, v]) => ` · ${n}: v${v}`).join("")} · ostrzeżenia CFG: ${checkConfig().length}`);
     }
     else if (cmd === "stany" || cmd === "stroje") sys(helpText());
     else if (cmd === "komendy" || cmd === "pomoc") sys(commandsText());
