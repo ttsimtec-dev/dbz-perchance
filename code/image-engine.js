@@ -29,17 +29,50 @@
 //  extra lower-body words come from CFG.lowerWords (private character config). The engine can be
 //  loaded from jsDelivr by build.py's loader (it only needs `oc` and `CFG` in scope).
 //  v1.3.1: /ping also lists other shared modules (globalThis.dbzModules, e.g. chat-style).
+//  v1.4.0 (M4, wardrobe): optional `outfits` per character. Each outfit has a dressed version and
+//  optional `partial` / `topless` versions, a default hair variant (`hair`, `hairExtra`) and is
+//  expanded into flat states "id", "id:partial", "id:topless" (other `states` like nude/towel
+//  stay). /pic tokens: "chichi yukata", "chichi yukata topless", "chichi topless" (current outfit).
+//  The classifier picks outfit + version. Hair: /pic token > outfit hair > hair of the last outfit
+//  (nude, towel) > hair.default. Optional `tan` (tan lines): "/pic tan" on, "/pic tan off" off,
+//  stays in the thread. negRules may use `ver: [...]` and `outfits: [...]`. Name tag weight 1 by default.
 //  Reason: /pic pictures were flatter and lost the scene
 //  compared with hand-written prompts (test 2, 2026-12-16).
 //  build.py puts characters/<id>/images.js (the CFG) in front of this file.
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.3.1";
+const ENGINE_VERSION = "1.4.0";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const warn = (...a) => { try { console.warn("[CFG]", ...a); } catch (e) {} };
+
+  // ---- wardrobe: outfits -> flat states "id", "id:partial", "id:topless" ----
+  const VERSIONS = ["dressed", "partial", "topless"];
+  const VERSION_DESC = { partial: "half off, lower body exposed, breasts still covered", topless: "breasts out, the rest still on" };
+  for (const k of keys) {
+    const c = CFG.chars[k];
+    if (!c.outfits) continue;
+    const states = {};
+    for (const [id, o] of Object.entries(c.outfits)) {
+      const base = { hair: o.hair, hairExtra: o.hairExtra, outfit: id, sticky: o.sticky };
+      states[id] = { ...base, label: o.label, desc: o.desc, tags: o.tags, upper: o.upper, skin: o.skin, ver: "dressed" };
+      for (const v of ["partial", "topless"]) if (o[v])
+        states[`${id}:${v}`] = { ...base, label: `${o.label} – ${v}`, desc: `${o.desc}, ${VERSION_DESC[v]}`,
+                                 tags: o[v].tags, upper: o[v].upper, skin: true, ver: v };
+    }
+    for (const [s, v] of Object.entries(c.states || {})) states[s] = { ...v, ver: v.ver || s };
+    c.states = states;
+    if (!states[c.defaultState]) c.defaultState = Object.keys(c.outfits)[0];
+  }
+  const stDefOf = (k, s) => CFG.chars[k].states[s] || {};
+  const verOf = (k, s) => stDefOf(k, s).ver || s;
+  const outfitOf = (k, s) => stDefOf(k, s).outfit;
+  const withVersion = (k, outfit, v) => {
+    const s = v === "dressed" ? outfit : `${outfit}:${v}`;
+    return CFG.chars[k].states[s] ? s : null;
+  };
 
   // ---- self-check of the config ----
   function checkConfig() {
@@ -51,6 +84,8 @@ const ENG = (() => {
       if (!c.states[c.defaultState]) out.push(`${k}: defaultState "${c.defaultState}" nie istnieje`);
       if (c.hair && !c.hair.variants[c.hair.default]) out.push(`${k}: hair.default "${c.hair.default}" nie istnieje`);
       for (const s of Object.keys(c.nameWeights || {})) if (!c.states[s]) out.push(`${k}: nameWeights "${s}" nie istnieje`);
+      for (const [id, o] of Object.entries(c.outfits || {}))
+        if (o.hair && !(c.hair && c.hair.variants[o.hair])) out.push(`${k}: outfits.${id}.hair "${o.hair}" nie istnieje`);
     }
     CFG.negRules.forEach((r, i) => {
       const c = CFG.chars[r.who];
@@ -58,6 +93,7 @@ const ENG = (() => {
       for (const s of [...(r.states || []), ...(r.notStates || [])])
         if (!c.states[s]) out.push(`negRules[${i}]: nieznany stan "${s}" dla ${r.who}`);
       if (r.hair && !(c.hair && c.hair.variants[r.hair])) out.push(`negRules[${i}]: nieznana fryzura "${r.hair}"`);
+      for (const o of r.outfits || []) if (!(c.outfits || {})[o]) out.push(`negRules[${i}]: nieznany strój "${o}" dla ${r.who}`);
     });
     (CFG.scenes || []).forEach((o, i) => {
       for (const [k, s] of Object.entries(o.state || {})) {
@@ -79,7 +115,7 @@ const ENG = (() => {
   const allStates = [...new Set(keys.flatMap(k => Object.keys(CFG.chars[k].states)))];
   const aliasList = keys.flatMap(k => [k, ...(CFG.chars[k].aliases || [])]).sort((a, b) => b.length - a.length);
   const keyOfAlias = a => keys.find(k => [k, ...(CFG.chars[k].aliases || [])].some(x => x.toLowerCase() === String(a).toLowerCase()));
-  const tokenRe = new RegExp(`\\b(${aliasList.map(esc).join("|")})(-|\\s+)([a-z]+)\\b`, "gi");
+  const tokenRe = new RegExp(`\\b(${aliasList.map(esc).join("|")})(-|\\s+)([a-z]+)(?:(?:-|:|\\s+)(partial|topless|dressed)\\b)?\\b`, "gi");
   const nameRe = Object.fromEntries(keys.map(k => [k,
     new RegExp(`\\b(${CFG.chars[k].aliases.map(esc).join("|")})\\b`, "i")]));
   const hairNames = [...new Set(keys.flatMap(k => CFG.chars[k].hair ? Object.keys(CFG.chars[k].hair.variants) : []))];
@@ -112,9 +148,18 @@ const ENG = (() => {
   }
   function setState(obj) {
     const st = getState();
+    const last = { ...((oc.thread.customData || {}).lastOutfit || {}) };
     for (const [k, s] of Object.entries(obj)) if (CFG.chars[k] && CFG.chars[k].states[s]) st[k] = s;
-    saveData({ cstate: { ...st } });
+    for (const k of keys) if (outfitOf(k, st[k])) last[k] = outfitOf(k, st[k]);
+    saveData({ cstate: { ...st }, lastOutfit: last });
   }
+  // outfit shown now, or the last one worn (for nude / towel)
+  function currentOutfit(k, s) {
+    const c = CFG.chars[k];
+    if (!c.outfits) return null;
+    return outfitOf(k, s) || ((oc.thread.customData || {}).lastOutfit || {})[k] || outfitOf(k, c.defaultState);
+  }
+  const tanOn = k => !!(((oc.thread.customData || {}).tan || {})[k]);
 
   // ---- discovery-gated secret (optional CFG.secret) ----
   // CFG.secret = { who: "Chi-Chi", label: "...", classifierHint: "..." }
@@ -132,12 +177,28 @@ const ENG = (() => {
     const st = getState();
     const blocks = keys.map(k => {
       const c = CFG.chars[k];
+      if (c.outfits) return wardrobeHelp(k, st);
       const rows = Object.entries(c.states).map(([s, v]) => `- \`/pic ${shortName(k)} ${s}\` – ${v.label}${st[k] === s ? " **(teraz)**" : ""}`);
       const hair = c.hair ? `\nFryzura: ${Object.keys(c.hair.variants).map(h => `\`${h}\``).join(", ")} (dopisz w /pic, np. \`/pic ${shortName(k)} nude ${Object.keys(c.hair.variants).find(h => h !== c.hair.default) || c.hair.default}\`)` : "";
       return `**${k}**\n${rows.join("\n")}${hair}`;
     });
     const sec = CFG.secret ? `\n\nTajemnica (${CFG.secret.who}): ${secretKnown() ? "**odkryta**" : "ukryta"} – \`/sekret on\` / \`/sekret off\`` : "";
-    return `👗 **Stroje** (skopiuj komendę; stroje kilku osób łącz przecinkiem, np. \`/pic ${shortName(keys[0])} ${Object.keys(CFG.chars[keys[0]].states)[1] || "dressed"}, ${keys[1] ? shortName(keys[1]) + " dressed" : "x2"}\`)\n\n${blocks.join("\n\n")}${sec}`;
+    const c0 = CFG.chars[keys[0]];
+    const ex = c0.outfits ? `${Object.keys(c0.outfits)[0]} topless` : (Object.keys(c0.states)[1] || "dressed");
+    return `👗 **Stroje** (skopiuj komendę; stroje kilku osób łącz przecinkiem, np. \`/pic ${shortName(keys[0])} ${ex}, ${keys[1] ? shortName(keys[1]) + " dressed" : "x2"}\`)\n\n${blocks.join("\n\n")}${sec}`;
+  }
+  function wardrobeHelp(k, st) {
+    const c = CFG.chars[k], n = shortName(k), cur = currentOutfit(k, st[k]);
+    const rows = Object.entries(c.outfits).map(([id, o]) => {
+      const vers = ["partial", "topless"].filter(v => o[v]);
+      const now = cur !== id ? "" : outfitOf(k, st[k]) ? ` **(teraz${verOf(k, st[k]) !== "dressed" ? ": " + verOf(k, st[k]) : ""})**` : " (ostatni strój)";
+      return `- \`/pic ${n} ${id}\` – ${o.label}${o.hair ? ` · włosy: ${o.hair}` : ""}${vers.length ? ` · też ${vers.map(v => `\`${v}\``).join(", ")}` : ""}${now}`;
+    });
+    const other = Object.entries(c.states).filter(([s, v]) => !v.outfit)
+      .map(([s, v]) => `\`/pic ${n} ${s}\` – ${v.label}${st[k] === s ? " **(teraz)**" : ""}`);
+    const hair = c.hair ? `\nFryzura: ${Object.keys(c.hair.variants).map(h => `\`${h}\``).join(", ")} (dopisz w /pic, np. \`/pic ${n} nude down\`)` : "";
+    const tan = c.tan ? `\nOpalenizna: ${tanOn(k) ? "**włączona**" : "wyłączona"} – \`/pic ${n} tan\` włącza (zostaje w wątku), \`/pic tan off\` wyłącza` : "";
+    return `**${k}** – strój: \`/pic ${n} <strój>\`, wersja: \`/pic ${n} <strój> topless\` albo sama wersja dla obecnego stroju: \`/pic ${n} partial\`\n${rows.join("\n")}${other.length ? `\nInne: ${other.join(", ")}` : ""}${hair}${tan}`;
   }
   function commandsText() {   // /komendy
     const n = (CFG.scenes || []).length;
@@ -161,14 +222,22 @@ const ENG = (() => {
   // ---- argument parsing for /pic ----
   function parsePicArgs(raw) {
     let text = " " + String(raw).replace(/<[^<>]*>/g, " ") + " ";   // unfilled "<...>" placeholders from buttons
-    const forced = {};
+    const forced = {}, forcedVer = {}, tan = {};
     const unknown = [];
-    text = text.replace(tokenRe, (m, who, sep, st) => {
-      const k = keyOfAlias(who); const s = st.toLowerCase();
-      if (k && CFG.chars[k].states[s]) { forced[k] = s; return ` ${who} `; }   // keep the name: it selects who is in the picture
+    text = text.replace(tokenRe, (m, who, sep, st, ver) => {
+      const k = keyOfAlias(who); const s = st.toLowerCase(); const v = ver && ver.toLowerCase();
+      const c = k && CFG.chars[k];
+      // keep the name: it selects who is in the picture
+      if (c && c.outfits && c.outfits[s]) { forced[k] = withVersion(k, s, v || "dressed") || s; return ` ${who} `; }
+      if (c && c.outfits && VERSIONS.includes(s)) { forcedVer[k] = s; return ` ${who} `; }
+      if (c && c.tan && s === "tan") { tan[k] = true; if (v) forcedVer[k] = v; return ` ${who} `; }
+      if (c && c.states[s]) { forced[k] = s; return ` ${who} ${v && !c.outfits ? v : ""} `; }
       if (sep === "-") { unknown.push(m); return ` ${who} `; }
       return m;                                    // "chichi kissing": not a state, leave it as a note
     });
+    // "tan" / "tan off" without a name: the main character
+    text = text.replace(/\btan\s+off\b/gi, () => { tan[CFG.main] = false; return " "; });
+    text = text.replace(/\btan\b(?!\s+lines)/gi, () => { if (CFG.chars[CFG.main].tan) { tan[CFG.main] = true; return " "; } return "tan"; });
     let copies = 1;
     text = text.replace(/\bx([1-4])\b/i, (m, n) => { copies = +n; return " "; });
     const hair = [];
@@ -180,7 +249,7 @@ const ENG = (() => {
     const named = new Set(Object.keys(forced));
     for (const k of keys) if (nameRe[k].test(text)) { named.add(k); text = text.replace(new RegExp(nameRe[k].source, "gi"), " "); }
     const notes = text.replace(/\s*,\s*(,\s*)+/g, ", ").replace(/^[\s,]+|[\s,]+$/g, "").replace(/\s+/g, " ");
-    return { forced, unknown, copies, hair, size, style, named: [...named], notes };
+    return { forced, forcedVer, tan, unknown, copies, hair, size, style, named: [...named], notes };
   }
 
   // ---- classifier ----
@@ -193,7 +262,15 @@ const ENG = (() => {
   }
   function classifierPrompt(present = [CFG.main]) {
     const st = getState();
-    const lines = keys.map(k => `${k.toUpperCase()}: one of ${Object.entries(CFG.chars[k].states).map(([s, v]) => v.desc ? `${s} (${v.desc})` : s).join(", ")} (current: ${st[k]})`);
+    const lines = keys.map(k => {
+      const c = CFG.chars[k];
+      if (c.outfits) {
+        const cur = currentOutfit(k, st[k]);
+        const other = Object.entries(c.states).filter(([s, v]) => !v.outfit).map(([s, v]) => v.desc ? `${s} (${v.desc})` : s);
+        return `${k.toUpperCase()}: outfit and version, e.g. "${cur} dressed". Outfit one of: ${Object.entries(c.outfits).map(([id, o]) => `${id} (${o.desc})`).join(", ")}. Version one of: dressed (worn normally), partial (${VERSION_DESC.partial}), topless (${VERSION_DESC.topless})${other.length ? `; or instead of outfit and version: ${other.join(", ")}` : ""}. Current: ${outfitOf(k, st[k]) ? `${cur} ${verOf(k, st[k])}` : st[k]}. Keep the current outfit unless the text clearly says ${k} changed clothes.`;
+      }
+      return `${k.toUpperCase()}: one of ${Object.entries(c.states).map(([s, v]) => v.desc ? `${s} (${v.desc})` : s).join(", ")} (current: ${st[k]})`;
+    });
     const who = present.length === 1
       ? `The picture shows ONLY ${present[0]}, alone. Describe only ${present[0]}: no other people, no interaction with anyone (no "facing each other", "eye contact", "touching shoulder", "handing over"); if she looks at someone, write "looking at viewer".`
       : `The picture shows ${present.join(" and ")} together.`;
@@ -211,7 +288,7 @@ LIGHT: English tags for lighting, time of day, weather and mood (max 25 words), 
 
 ${CFG.secret ? `SECRET: yes or no (current: ${secretKnown() ? "yes" : "no"}). ${CFG.secret.classifierHint}\n` : ""}
 AVOID: up to 10 comma-separated English tags that would contradict this moment (e.g. "daylight, sunny sky" for a night storm, "standing" for someone sitting in water)
-Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open; "nude" = no clothes. Keep the current state unless the text clearly says clothes were changed or removed.`;
+Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open; "topless" = breasts bare; "nude" = no clothes. Keep the current state unless the text clearly says clothes were changed or removed.`;
   }
   // keep only short tags: drops copied story sentences and stray markup
   function tagsOnly(str, maxWords = 6) {
@@ -220,9 +297,18 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   }
   function parseClassifier(txt) {
     const out = { states: {}, scene: "", light: "" };
+    const st = getState();
     for (const k of keys) {
-      const m = txt.match(new RegExp(`^\\s*${esc(k)}\\s*:\\s*([a-z]+)`, "im"));
-      if (m && CFG.chars[k].states[m[1].toLowerCase()]) out.states[k] = m[1].toLowerCase();
+      const c = CFG.chars[k];
+      const m = txt.match(new RegExp(`^\\s*${esc(k)}\\s*:\\s*"?([a-z]+)(?:[\\s:,-]+([a-z]+))?`, "im"));
+      if (!m) continue;
+      const w1 = m[1].toLowerCase(), w2 = (m[2] || "").toLowerCase();
+      if (c.outfits && c.outfits[w1]) {               // "yukata topless" / "yukata" / "yukata nude"
+        if (c.states[w2] && !c.states[w2].outfit) out.states[k] = w2;
+        else out.states[k] = withVersion(k, w1, VERSIONS.includes(w2) ? w2 : "dressed") || w1;
+      } else if (c.outfits && VERSIONS.includes(w1)) { // version only: keep the outfit
+        out.states[k] = withVersion(k, currentOutfit(k, st[k]), w1) || st[k];
+      } else if (c.states[w1]) out.states[k] = w1;
     }
     const s = txt.match(/^\s*SCENE\s*:\s*(.+)$/im);
     if (s) out.scene = tagsOnly(s[1]);
@@ -242,7 +328,10 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     const res = { ...prev };
     for (const [k, s] of Object.entries(next)) {
       const sd = CFG.chars[k].states[prev[k]];
-      if (sd && sd.sticky && s === "dressed") continue;
+      // e.g. still in the towel: "dressed" (or the same outfit as before) is not enough to take it off;
+      // a different outfit named by the classifier is
+      if (sd && sd.sticky && verOf(k, s) === "dressed"
+          && (!CFG.chars[k].outfits || outfitOf(k, s) === currentOutfit(k, prev[k]))) continue;
       res[k] = s;
     }
     return res;
@@ -281,6 +370,8 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (r.states && !r.states.includes(st[r.who])) return false;
     if (r.notStates && r.notStates.includes(st[r.who])) return false;
     if (r.hair && hairOf[r.who] !== r.hair) return false;
+    if (r.ver && !r.ver.includes(verOf(r.who, st[r.who]))) return false;
+    if (r.outfits && !r.outfits.includes(outfitOf(r.who, st[r.who]))) return false;
     return true;
   }
 
@@ -302,21 +393,31 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     const hairOf = {};
     for (const k of present) {
       const c = CFG.chars[k];
-      const w = c.nameTag && (c.nameWeights || {})[st[k]];
+      const w = c.nameTag && ((c.nameWeights || {})[st[k]] ?? 1);
       if (w) parts.push(w === 1 ? c.nameTag : `(${c.nameTag}:${w})`);
       parts.push(c.look);
+      const stDef = c.states[st[k]];
       if (c.hair) {
-        const h = hairList.find(x => c.hair.variants[x]) || c.hair.default;
+        // /pic token > outfit hair > hair of the last outfit (nude, towel) > default
+        const forcedHair = hairList.find(x => c.hair.variants[x]);
+        const o = c.outfits && c.outfits[currentOutfit(k, st[k])];
+        const oHair = stDef.hair || (o && o.hair);
+        const h = forcedHair || (c.hair.variants[oHair] ? oHair : c.hair.default);
         hairOf[k] = h;
         if (c.hair.variants[h].tags) parts.push(c.hair.variants[h].tags);
+        if (!forcedHair && o && o.hairExtra && h === o.hair) parts.push(o.hairExtra);
         if (c.hair.variants[h].neg) neg.push(c.hair.variants[h].neg);
       }
-      const stDef = c.states[st[k]];
       const hide = CFG.secret && CFG.secret.who === k && !secretKnown() && stDef.hidden;
       const up = !hide && isClose(frame) && stDef.upper;
       const v = hide ? stDef.hidden : up ? stDef.upper : stDef;
       parts.push(v.tags);
       if (v !== stDef && v.neg) neg.push(v.neg);
+      // tan lines: only where skin shows (partial, topless, nude, skimpy outfits)
+      if (c.tan && tanOn(k) && (stDef.skin || (c.tan.versions || []).includes(verOf(k, st[k])))) {
+        parts.push(c.tan.tags);
+        if (c.tan.neg) neg.push(c.tan.neg);
+      }
     }
     if (notes) parts.push(notes);
     if (scene) parts.push(scene);
@@ -371,6 +472,11 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       avoid = c.avoid || "";
     } catch (e) { warn("klasyfikator:", e); }
     st = { ...st, ...a.forced };
+    for (const [k, v] of Object.entries(a.forcedVer)) {   // "/pic chichi topless": version of the current outfit
+      const s = withVersion(k, currentOutfit(k, st[k]), v);
+      if (s) st[k] = s;
+    }
+    if (Object.keys(a.tan).length) saveData({ tan: { ...((oc.thread.customData || {}).tan || {}), ...a.tan } });
     const fm = a.notes.match(/\b(close-up|close up|upper body|cowboy shot|full body)\b/i);   // player's framing wins
     if (fm) frame = fm[1].toLowerCase().replace("close up", "close-up");
     setState(st);
@@ -379,7 +485,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
                             light: cleanScene(light, present), size: a.size, style: a.style,
                             frame, avoid: cleanScene(avoid, present) });
     let content = imageTags(p, a.copies);
-    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}`).join(", ")}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
+    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}`).join(", ")}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
     sys(content, { customData: { pic: true, state: { ...st } } });
   }
 
