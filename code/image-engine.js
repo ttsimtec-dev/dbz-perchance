@@ -36,13 +36,35 @@
 //  The classifier picks outfit + version. Hair: /pic token > outfit hair > hair of the last outfit
 //  (nude, towel) > hair.default. Optional `tan` (tan lines): "/pic tan" on, "/pic tan off" off,
 //  stays in the thread. negRules may use `ver: [...]` and `outfits: [...]`. Name tag weight 1 by default.
+//  v1.5.0 (test 8: pictures felt flat and frontal): the classifier also picks a camera ANGLE
+//  (three-quarter view, from side, from below, from above, from behind, dutch angle, front view);
+//  an angle written by the player in /pic wins.
+//  v1.6.0 (test 9, 73 pictures rated by the player): good = medium/close framing, a clear light
+//  source (lamp, sunset, moonlight, backlight), a detailed place; bad = flat midday light, full-body
+//  frontal shots, the same three-quarter angle every time, two-person acts in a solo picture. So: classifier
+//  prefers cowboy shot / upper body, always names a directional light, avoids flat noon light; the
+//  same angle twice in a row is swapped for another; two-person act tags (CFG.soloDrop, character config)
+//  are dropped from solo pictures.
+//  v1.7.0 (test 10: the player's /pic notes were too weak): player-led pictures. With notes, they
+//  go right after the quality/count tags (before style, look and outfit), the classifier's SCENE
+//  (pose, expression, place) is left out, its FRAME/ANGLE only when the notes name no camera, and
+//  its LIGHT is cut to 4 tags. Notes are only cleaned of names, blocked names and children; the solo
+//  filters (gender words, interactions, clothes, two-person acts) apply to the classifier's text only.
+//  Optional CFG.acts (character config): { match: RegExp, tags, count, frame, drop: RegExp, dropNeg: RegExp }
+//  – when the notes match, the act's tags are added, `count` replaces "1girl, (solo)", `drop` removes
+//  matching tags from the prompt (e.g. her bulge) and `dropNeg` from the negative (e.g. "1boy");
+//  focus: "face" keeps a close-up on her face (upper-body outfit tags). A possessive name in the
+//  notes ("ron's hand") does not put that character in the picture.
+//  v1.8.0 (M4, places): optional CFG.places = { id: { label, desc, tags } } – fixed looks of known
+//  places. The classifier picks PLACE (or none); "/pic kitchen" forces one. The place's tags go in
+//  after the outfit, so the same room looks the same in every picture. /miejsca lists them.
 //  Reason: /pic pictures were flatter and lost the scene
 //  compared with hand-written prompts (test 2, 2026-12-16).
 //  build.py puts characters/<id>/images.js (the CFG) in front of this file.
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.4.0";
+const ENGINE_VERSION = "1.8.0";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -115,6 +137,8 @@ const ENG = (() => {
   const allStates = [...new Set(keys.flatMap(k => Object.keys(CFG.chars[k].states)))];
   const aliasList = keys.flatMap(k => [k, ...(CFG.chars[k].aliases || [])]).sort((a, b) => b.length - a.length);
   const keyOfAlias = a => keys.find(k => [k, ...(CFG.chars[k].aliases || [])].some(x => x.toLowerCase() === String(a).toLowerCase()));
+  const PLACES = CFG.places || {};
+  const placeRe = Object.keys(PLACES).length ? new RegExp(`\\b(${Object.keys(PLACES).map(esc).join("|")})\\b`, "i") : null;
   const tokenRe = new RegExp(`\\b(${aliasList.map(esc).join("|")})(-|\\s+)([a-z]+)(?:(?:-|:|\\s+)(partial|topless|dressed)\\b)?\\b`, "gi");
   const nameRe = Object.fromEntries(keys.map(k => [k,
     new RegExp(`\\b(${CFG.chars[k].aliases.map(esc).join("|")})\\b`, "i")]));
@@ -200,6 +224,10 @@ const ENG = (() => {
     const tan = c.tan ? `\nOpalenizna: ${tanOn(k) ? "**włączona**" : "wyłączona"} – \`/pic ${n} tan\` włącza (zostaje w wątku), \`/pic tan off\` wyłącza` : "";
     return `**${k}** – strój: \`/pic ${n} <strój>\`, wersja: \`/pic ${n} <strój> topless\` albo sama wersja dla obecnego stroju: \`/pic ${n} partial\`\n${rows.join("\n")}${other.length ? `\nInne: ${other.join(", ")}` : ""}${hair}${tan}`;
   }
+  function placesText() {     // /miejsca
+    const rows = Object.entries(PLACES).map(([id, p]) => `- \`/pic ${id}\` – ${p.label}`);
+    return rows.length ? `📍 **Miejsca** (dopisz do /pic, np. \`/pic ${Object.keys(PLACES)[0]}\`; bez tego miejsce wybiera klasyfikator)\n${rows.join("\n")}` : "Brak zdefiniowanych miejsc.";
+  }
   function commandsText() {   // /komendy
     const n = (CFG.scenes || []).length;
     return `❓ **Komendy**
@@ -213,10 +241,10 @@ const ENG = (() => {
 - \`/pic\` – obraz bieżącej sceny (${CFG.main} sama), \`/pic ${CFG.main}, Ron\` – oboje
 - \`/pic <uwagi>\` – z Twoimi uwagami, np. \`/pic close-up\`, \`/pic (pov:1.3)\`; \`x2\` – dwa różne obrazy
 - \`/pic ${shortName(keys[0])} <strój>\` – wymuszony strój (lista: \`/stany\`)
-- kadr: \`close-up\`, \`upper body\`, \`cowboy shot\`, \`full body\`
+- kadr: \`close-up\`, \`upper body\`, \`cowboy shot\`, \`full body\`${Object.keys(PLACES).length ? `\n- miejsce: \`/pic ${Object.keys(PLACES)[0]}\` (lista: \`/miejsca\`)` : ""}
 - \`/img x2 <prompt>\` – własny pełny prompt, \`/styl\` – style obrazów
 **Inne**
-- \`/stany\` – stroje z gotowymi komendami, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
+- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
   // ---- argument parsing for /pic ----
@@ -246,10 +274,16 @@ const ENG = (() => {
     text = text.replace(styleRe, m => { style = m.toLowerCase(); return " "; });
     let size = null;
     text = text.replace(/\b(portrait|landscape|square)\b/i, (m) => { size = m.toLowerCase(); return " "; });
+    let place = null;
+    if (placeRe) text = text.replace(placeRe, m => { place = m.toLowerCase(); return " "; });
     const named = new Set(Object.keys(forced));
-    for (const k of keys) if (nameRe[k].test(text)) { named.add(k); text = text.replace(new RegExp(nameRe[k].source, "gi"), " "); }
+    // "ron's hand": a possessive is part of the note, not a request to draw Ron
+    for (const k of keys) {
+      text = text.replace(new RegExp(`(${nameRe[k].source})['’]s\\b`, "gi"), (m) => k === CFG.main ? "her" : "his");
+      if (nameRe[k].test(text)) { named.add(k); text = text.replace(new RegExp(nameRe[k].source, "gi"), " "); }
+    }
     const notes = text.replace(/\s*,\s*(,\s*)+/g, ", ").replace(/^[\s,]+|[\s,]+$/g, "").replace(/\s+/g, " ");
-    return { forced, forcedVer, tan, unknown, copies, hair, size, style, named: [...named], notes };
+    return { forced, forcedVer, tan, unknown, copies, hair, size, style, place, named: [...named], notes };
   }
 
   // ---- classifier ----
@@ -283,8 +317,9 @@ ${recentText()}
 Answer in exactly this format, nothing else:
 ${lines.join("\n")}
 SCENE: rich comma-separated English tags (1-4 words each, never copy sentences from the story) for this exact moment: pose and body position, action, facial expression and emotion, where the character is looking, what hides part of the body (e.g. submerged up to shoulders, behind the table), place with concrete details (furniture, props, nature), weather (max 40 words, no names, no clothing)
-FRAME: one of close-up, upper body, cowboy shot, full body (choose what shows the moment best; if the lower body is hidden by water, a table or blankets, use upper body)
-LIGHT: English tags for lighting, time of day, weather and mood (max 25 words), concrete and vivid, e.g. light sources, flashes, rain, steam. Examples: "warm golden sunlight streaming through window, sunbeams, light rays, backlighting, warm color grading, romantic atmosphere" or "warm lamplight, candlelight glow, warm color grading, romantic atmosphere" or "moonlight streaming through window, soft blue glow, light particles, cinematic lighting"
+FRAME: one of close-up, upper body, cowboy shot, full body (prefer cowboy shot or upper body; full body only when the whole pose matters, e.g. lying stretched out; if the lower body is hidden by water, a table or blankets, use upper body)
+${Object.keys(PLACES).length ? `PLACE: one of ${Object.entries(PLACES).map(([id, p]) => `${id} (${p.desc})`).join(", ")}, or none (the known place where this moment happens; none if it is somewhere else)\n` : ""}ANGLE: one of ${ANGLES.join(", ")} (a dynamic camera angle that fits the moment; vary it, use front view only when the character faces the viewer head-on)
+LIGHT: English tags for lighting, time of day, weather and mood (max 25 words), concrete and vivid, always with a directional light source and shadows (never flat even light; outdoors in daytime prefer golden hour, backlighting, dappled shade or sun from the side over midday sun), e.g. light sources, flashes, rain, steam. Examples: "warm golden sunlight streaming through window, sunbeams, light rays, backlighting, warm color grading, romantic atmosphere" or "warm lamplight, candlelight glow, warm color grading, romantic atmosphere" or "moonlight streaming through window, soft blue glow, light particles, cinematic lighting"
 
 ${CFG.secret ? `SECRET: yes or no (current: ${secretKnown() ? "yes" : "no"}). ${CFG.secret.classifierHint}\n` : ""}
 AVOID: up to 10 comma-separated English tags that would contradict this moment (e.g. "daylight, sunny sky" for a night storm, "standing" for someone sitting in water)
@@ -316,6 +351,17 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (l) out.light = tagsOnly(l[1].replace(/'/g, ""));
     const fr = txt.match(/^\s*FRAME\s*:\s*(close-up|close up|upper body|cowboy shot|full body)/im);
     if (fr) out.frame = fr[1].toLowerCase().replace("close up", "close-up");
+    const an = txt.match(new RegExp(`^\\s*ANGLE\\s*:\\s*(${ANGLES.join("|")})`, "im"));
+    if (an) out.angle = an[1].toLowerCase();
+    // the same angle twice in a row (usually three-quarter view) gets swapped for another dynamic one
+    const lastAngle = (oc.thread.customData || {}).lastAngle;
+    if (out.angle && out.angle === lastAngle && out.angle !== "front view") {
+      const pool = ANGLES.filter(x => x !== out.angle && x !== "front view" && x !== "from behind");
+      out.angle = pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (out.angle) saveData({ lastAngle: out.angle });
+    const pl = txt.match(/^\s*PLACE\s*:\s*([a-z_]+)/im);
+    if (pl && PLACES[pl[1].toLowerCase()]) out.place = pl[1].toLowerCase();
     const av = txt.match(/^\s*AVOID\s*:\s*(.+)$/im);
     if (av) out.avoid = tagsOnly(av[1].replace(/'/g, ""), 4);
     const sc = txt.match(/^\s*SECRET\s*:\s*(yes|no)/im);
@@ -338,12 +384,16 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   }
 
   // ---- prompt building ----
-  function cleanScene(scene, present) {
+  function cleanScene(scene, present, player = false) {
     let s = " " + scene + " ";
     const absent = keys.filter(k => !present.includes(k));
     for (const k of absent) s = s.replace(new RegExp(nameRe[k].source, "gi"), " ");
     for (const n of CFG.blockedNames) s = s.replace(new RegExp(`\\b${esc(n)}\\b`, "gi"), " ");
     for (const k of present) s = s.replace(new RegExp(nameRe[k].source, "gi"), " ");
+    if (player) {                                  // the player's own notes: keep their words
+      s = s.replace(/\b(child|children|kid|kids|son|sons|daughter)\b/gi, " ");
+      return s.replace(/\s*,\s*(,\s*)+/g, ", ").replace(/^[\s,]+|[\s,]+$/g, "").replace(/\s+/g, " ");
+    }
     if (present.length === 1) {
       const g = CFG.chars[present[0]].gender;
       const other = g === "female" ? /\b(man|men|boy|boys|male|guy|husband|him|his|he|couple)\b/gi
@@ -358,7 +408,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     s = s.replace(/\b(at|to|towards?|over|with|for)\s*(?=,|$)/gi, " ");
     if (present.length === 1) {   // solo picture: interaction tags would draw a second person
       s = s.replace(/\b(looking|staring|gazing|glancing)\s+(at|into)\s+(each other|eyes|his eyes|her eyes)\b/gi, "$1 at viewer");
-      s = s.split(/\s*,\s*/).filter(t => !/\b(each other|eye contact|facing (him|her|someone)|touching (his|her)? ?(shoulder|arm|hand|chest|face)|hand on (his|her)? ?shoulder|holding hands|handing|embrac\w*|hug(s|ging|ged)?\b(?! (her |his |own )?(knees|legs|pillow|herself))|kiss\w*|couple|together|pressing bodies|pulling by collar)/i.test(t)).join(", ");
+      s = s.split(/\s*,\s*/).filter(t => !/\b(each other|eye contact|facing (him|her|someone)|touching (his|her)? ?(shoulder|arm|hand|chest|face)|hand on (his|her)? ?shoulder|holding hands|handing|embrac\w*|hug(s|ging|ged)?\b(?! (her |his |own )?(knees|legs|pillow|herself))|kiss\w*|couple|together|pressing bodies|pulling by collar)/i.test(t) && !(CFG.soloDrop && CFG.soloDrop.test(t))).join(", ");
     }
     return s.replace(/\s*,\s*(,\s*)+/g, ", ").replace(/^[\s,]+|[\s,]+$/g, "").replace(/\s+/g, " ");
   }
@@ -379,16 +429,31 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   const LOWER_WORDS = ["hip", "hips", "thigh", "thighs", "leg", "legs", "knee", "knees", "feet", "foot", "toe", "toes",
     "lap", "pants", "lower body", "from behind", "from below", ...(CFG.lowerWords || [])];
   const LOWER = new RegExp(`\\b(${LOWER_WORDS.map(esc).join("|")})\\b`, "i");
+  const ANGLES = ["three-quarter view", "from side", "from below", "from above", "from behind", "dutch angle", "front view"];
+  const ANGLE_TAGS = { "three-quarter view": "(three-quarter view:1.1), dynamic angle", "from side": "(from side:1.1), profile", "from below": "(from below:1.2), low angle", "from above": "(from above:1.2), high angle", "from behind": "(from behind:1.1), looking back", "dutch angle": "(dutch angle:1.2), dynamic angle", "front view": "" };
   const FRAMES = { "close-up": "(close-up:1.2)", "upper body": "(upper body:1.2)", "cowboy shot": "cowboy shot", "full body": "full body" };
-  function buildPrompt({ present, st, hairList, notes, scene, light, size, style, frame, avoid }) {
+  function buildPrompt({ present, st, hairList, notes, scene, light, size, style, frame, angle, place, avoid }) {
     // where does the close-up point? the player's notes decide first, then the scene text
-    const lowerFocus = LOWER.test(notes || "") || (!notes && frame === "close-up" && LOWER.test(scene || ""));
+    // player-led picture: the notes lead, the classifier's scene steps aside
+    const lead = !!(notes && notes.trim());
+    const acts = lead ? (CFG.acts || []).filter(x => x.match.test(notes)) : [];
+    if (lead) {
+      const camera = /\b(close[- ]?up|close up|pov|from (above|below|behind|side)|angle|view|shot|portrait|full body|upper body)\b/i.test(notes)
+                     || acts.some(x => x.frame);
+      scene = "";
+      if (camera) { frame = (acts.find(x => x.frame) || {}).frame || ""; angle = ""; }
+      light = (light || "").split(/\s*,\s*/).slice(0, 4).join(", ");
+    }
+    const faceAct = acts.some(x => x.focus === "face");   // e.g. oral: the close-up is on her face
+    const lowerFocus = !faceAct && (LOWER.test(notes || "") || (!notes && frame === "close-up" && LOWER.test(scene || "")));
     const isClose = f => (f === "close-up" && !lowerFocus) || f === "upper body";
     const parts = [];
     const neg = [CFG.negBase];
     const counts = present.map(k => CFG.chars[k].count);
     parts.push(CFG.quality);
-    parts.push(present.length === 1 ? `${counts[0]}, (solo:1.3)` : `${counts.join(", ")}, couple, (two people:1.2)`);
+    const actCount = acts.find(x => x.count);
+    parts.push(present.length === 1 ? (actCount ? actCount.count : `${counts[0]}, (solo:1.3)`) : `${counts.join(", ")}, couple, (two people:1.2)`);
+    if (lead) parts.push(notes, ...acts.map(x => x.tags));
     parts.push((CFG.styles[style] || CFG.styles[CFG.defaultStyle]).tags);
     const hairOf = {};
     for (const k of present) {
@@ -419,9 +484,10 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
         if (c.tan.neg) neg.push(c.tan.neg);
       }
     }
-    if (notes) parts.push(notes);
     if (scene) parts.push(scene);
+    if (place && PLACES[place]) parts.push(PLACES[place].tags);
     if (frame && FRAMES[frame]) parts.push(FRAMES[frame]);
+    if (angle && ANGLE_TAGS[angle]) parts.push(ANGLE_TAGS[angle]);
     if (frame === "close-up") parts.push(lowerFocus ? "lower body focus" : "portrait, face focus");
     parts.push(light || CFG.defaultLight);
     if (isClose(frame)) neg.push("full body");
@@ -430,8 +496,16 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     for (const r of CFG.negRules) if (ruleMatches(r, present, st, hairOf)) neg.push(r.neg);
     const res = size === "landscape" ? "768x512" : size === "portrait" ? "512x768" : size === "square" ? "512x512"
               : (present.length === 1 ? CFG.sizes.solo : CFG.sizes.duo);
-    const prompt = parts.filter(Boolean).join(", ").replace(/\s*,\s*(,\s*)+/g, ", ");
-    return { prompt, negative: neg.join(", "), resolution: res };
+    let tags = parts.filter(Boolean).join(", ").split(/\s*,\s*/);
+    let negTags = neg.filter(Boolean).join(", ").split(/\s*,\s*/);
+    for (const x of acts) {
+      // never drop the player's own words
+      const own = new Set(notes.split(/\s*,\s*/));
+      if (x.drop) tags = tags.filter(t => own.has(t) || !x.drop.test(t));
+      if (x.dropNeg) negTags = negTags.filter(t => !x.dropNeg.test(t));
+    }
+    const prompt = tags.filter(Boolean).join(", ");
+    return { prompt, negative: negTags.filter(Boolean).join(", "), resolution: res };
   }
 
   function imageTags(p, copies) {
@@ -459,7 +533,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     let present = a.named.length ? a.named : [CFG.main];
     present = keys.filter(k => present.includes(k));           // stable order
     let st = getState();
-    let scene = "", light = "", frame = "", avoid = "";
+    let scene = "", light = "", frame = "", angle = "", place = "", avoid = "";
     // The classifier always runs: it gives the scene text even when tokens force the outfits.
     try {
       const r = await oc.generateText({ instruction: classifierPrompt(present), stopSequences: ["\n\n\n"] });
@@ -469,6 +543,8 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       scene = c.scene;
       light = c.light;
       frame = c.frame || "";
+      angle = c.angle || "";
+      place = c.place || "";
       avoid = c.avoid || "";
     } catch (e) { warn("klasyfikator:", e); }
     st = { ...st, ...a.forced };
@@ -476,16 +552,18 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       const s = withVersion(k, currentOutfit(k, st[k]), v);
       if (s) st[k] = s;
     }
+    if (a.place) place = a.place;                          // "/pic kitchen": the player's place wins
     if (Object.keys(a.tan).length) saveData({ tan: { ...((oc.thread.customData || {}).tan || {}), ...a.tan } });
     const fm = a.notes.match(/\b(close-up|close up|upper body|cowboy shot|full body)\b/i);   // player's framing wins
     if (fm) frame = fm[1].toLowerCase().replace("close up", "close-up");
+    if (new RegExp(`\\b(${ANGLES.join("|")}|pov|low angle|high angle)\\b`, "i").test(a.notes)) angle = "";   // player's angle wins
     setState(st);
     scene = cleanScene(scene, present);
-    const p = buildPrompt({ present, st, hairList: a.hair, notes: cleanScene(a.notes, present), scene,
+    const p = buildPrompt({ present, st, hairList: a.hair, notes: cleanScene(a.notes, present, true), scene,
                             light: cleanScene(light, present), size: a.size, style: a.style,
-                            frame, avoid: cleanScene(avoid, present) });
+                            frame, angle, place, avoid: cleanScene(avoid, present) });
     let content = imageTags(p, a.copies);
-    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}`).join(", ")}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
+    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
     sys(content, { customData: { pic: true, state: { ...st } } });
   }
 
@@ -579,7 +657,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
 
   async function onMessage({ message }) {
     if (!message || message.author !== "user") return;
-    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|ping|otwarcie|styl|sekret|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
+    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
     if (!m) return;
     const cmd = m[1].toLowerCase(), args = m[2] || "";
     removeMessage(message);
@@ -589,6 +667,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     }
     else if (cmd === "stany" || cmd === "stroje") sys(helpText());
     else if (cmd === "komendy" || cmd === "pomoc") sys(commandsText());
+    else if (cmd === "miejsca") sys(placesText());
     else if (cmd === "sceny") cmdScenes();
     else if (cmd === "start") cmdStart(args);
     else if (cmd === "pic") await cmdPic(args);
