@@ -58,13 +58,21 @@
 //  v1.8.0 (M4, places): optional CFG.places = { id: { label, desc, tags } } – fixed looks of known
 //  places. The classifier picks PLACE (or none); "/pic kitchen" forces one. The place's tags go in
 //  after the outfit, so the same room looks the same in every picture. /miejsca lists them.
+//  v1.9.0 (M5, session): the last place is kept per thread (lastPlace); /start N etap X wie tak|nie
+//  starts a scene at a chosen romance stage / secret (scene fields `stage`, `known`; stored as
+//  customData.story); globalThis.dbzEngine exposes state helpers to shared/code/session.js.
+//  v1.9.1 (test 11: thread customData was sometimes not saved): outfit, place and story are also
+//  kept in the customData of the thread's own messages (start note, pictures) as a fallback.
+//  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
+//  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
+//  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
 //  Reason: /pic pictures were flatter and lost the scene
 //  compared with hand-written prompts (test 2, 2026-12-16).
 //  build.py puts characters/<id>/images.js (the CFG) in front of this file.
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.8.0";
+const ENGINE_VERSION = "1.9.2";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -232,7 +240,7 @@ const ENG = (() => {
     const n = (CFG.scenes || []).length;
     return `❓ **Komendy**
 **Start**
-- \`/sceny\` – lista scen${n ? ` (${n})` : ""}, \`/start N\` – zacznij scenę nr N, \`/start\` – losowa scena (tylko w nowym wątku)
+- \`/sceny\` – lista scen${n ? ` (${n})` : ""}, \`/start N\` – zacznij scenę nr N (opcjonalnie \`etap 3 wie tak\`), \`/start\` – losowa scena (tylko w nowym wątku)
 **Rozmowa**
 - \`/ai <uwagi>\` – odpowiedź ${CFG.main}, np. \`/ai be more playful\`
 - \`/user <uwagi>\` – AI pisze w imieniu Rona według Twoich uwag
@@ -243,7 +251,11 @@ const ENG = (() => {
 - \`/pic ${shortName(keys[0])} <strój>\` – wymuszony strój (lista: \`/stany\`)
 - kadr: \`close-up\`, \`upper body\`, \`cowboy shot\`, \`full body\`${Object.keys(PLACES).length ? `\n- miejsce: \`/pic ${Object.keys(PLACES)[0]}\` (lista: \`/miejsca\`)` : ""}
 - \`/img x2 <prompt>\` – własny pełny prompt, \`/styl\` – style obrazów
-**Inne**
+${(globalThis.dbzModules || {}).session ? `**Sesja**
+- \`/stan\` – etap romansu, tajemnica, strój, miejsce
+- \`/zapisz\` – zapis z podsumowaniem do skopiowania, \`/wczytaj <zapis>\` – ciąg dalszy w nowym wątku; \`/wczytaj <zapis>\` + \`/start N\` – nowa scena z pamięcią poprzedniej
+- \`/etap N\`, \`/wie tak|nie\` – popraw etap lub tajemnicę; \`/start N etap X wie tak\` – scena od wybranego stanu
+` : ""}**Inne**
 - \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
@@ -553,6 +565,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       if (s) st[k] = s;
     }
     if (a.place) place = a.place;                          // "/pic kitchen": the player's place wins
+    if (place) saveData({ lastPlace: place });
     if (Object.keys(a.tan).length) saveData({ tan: { ...((oc.thread.customData || {}).tan || {}), ...a.tan } });
     const fm = a.notes.match(/\b(close-up|close up|upper body|cowboy shot|full body)\b/i);   // player's framing wins
     if (fm) frame = fm[1].toLowerCase().replace("close up", "close-up");
@@ -564,7 +577,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
                             frame, angle, place, avoid: cleanScene(avoid, present) });
     let content = imageTags(p, a.copies);
     content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
-    sys(content, { customData: { pic: true, state: { ...st } } });
+    sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}) } });
   }
 
   function cmdImg(args) {
@@ -615,16 +628,41 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   function cmdStart(args) {
     const list = CFG.scenes || [];
     if (!list.length) { sys("Ta postać nie ma listy scen."); return; }
-    if (storyStarted()) { sys("`/start` działa tylko w nowym wątku, przed pierwszą wiadomością. Otwórz nowy wątek i wpisz `/start N`."); return; }
+    // right after /wczytaj (nothing written yet): new scene, the saved story becomes background memory
+    const msgs = oc.thread.messages;
+    const li = msgs.findLastIndex(m => m.customData && m.customData.loaded);
+    const loaded = li >= 0 && !msgs.slice(li + 1).some(m => m.author === "user" && !String(m.content || "").trim().startsWith("/"))
+      ? msgs[li].customData : null;
+    if (storyStarted() && !loaded) { sys("`/start` działa tylko w nowym wątku, przed pierwszą wiadomością (albo zaraz po `/wczytaj`). Otwórz nowy wątek i wpisz `/start N`."); return; }
     const n = parseInt(args, 10);
     const i = Number.isInteger(n) && n >= 1 && n <= list.length ? n - 1 : Math.floor(Math.random() * list.length);
     const sc = list[i];
+    // "/start 3 etap 2 wie tak": the player's stage / secret instead of the scene's own
+    const em = String(args).match(/\betap\s*([1-4])\b/i);
+    const wm = String(args).match(/\bwie\s*(tak|nie)\b/i);
+    const base = loaded && loaded.story ? loaded.story : { stage: sc.stage, known: !!sc.known };
+    const stage = em ? +em[1] : base.stage;
+    const known = wm ? wm[1].toLowerCase() === "tak" : !!base.known;
+    let prompt = sc.prompt;
+    if (loaded) {
+      // drop the continuation (load note + the AI's continuation), keep the memory
+      oc.thread.messages = msgs.filter((m, j) => j < li || (m.author === "system" && m.hiddenFrom && m.hiddenFrom.includes("ai")));
+      if (loaded.summary) oc.thread.messages.push({ author: "system", hiddenFrom: ["user"], expectsReply: false,
+        customData: { engine: true, memory: true, story: { stage, known } },
+        content: `[Memory of earlier sessions – ${CFG.main} remembers all of it; the new scene below happens some time later: ${loaded.summary}]` });
+    }
+    if (em || wm || loaded) {
+      const secret = (CFG.story && CFG.story.secret) || "the secret";
+      prompt = `(romance stage ${stage}, Ron ${known ? `already knows ${secret}` : `does not know ${secret}`}) ` + prompt.replace(/^\s*\(romance stage[^)]*\)\s*/i, "");
+    }
     setState(sc.state || {});
-    saveData({ scene: i + 1 });
-    sys(`🎬 Scena ${i + 1}: **${sc.title}** · strój: ${keys.map(k => `${k}=${getState()[k]}`).join(", ")}`);
+    saveData({ scene: i + 1, ...(stage ? { story: { stage, known } } : {}) });
+    if (globalThis.dbzSession) globalThis.dbzSession.update();   // the opening already follows the stage
+    sys(`🎬 Scena ${i + 1}: **${sc.title}** · strój: ${keys.map(k => `${k}=${getState()[k]}`).join(", ")}${stage ? ` · etap ${stage} · tajemnica: ${known ? "Ron wie" : "Ron nie wie"}` : ""}`);
     // hidden from the player; the AI answers it with the opening (written anew every time)
-    oc.thread.messages.push({ author: "system", hiddenFrom: ["user"], expectsReply: true, customData: { engine: true, scene: i + 1 },
-      content: `Write the opening scene of this story as ${CFG.main}'s first message. Scene: ${sc.prompt}` });
+    oc.thread.messages.push({ author: "system", hiddenFrom: ["user"], expectsReply: true,
+      customData: { engine: true, scene: i + 1, state: getState(), ...(stage ? { story: { stage, known } } : {}) },
+      content: `Write the opening scene of this story as ${CFG.main}'s first message. Scene: ${prompt}` });
   }
 
   function pickOpening(n) {
@@ -676,6 +714,11 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     else if (cmd === "styl") cmdStyle(args);
     else if (cmd === "sekret") cmdSecret(args);
   }
+
+  // for shared/code/session.js (save / load)
+  globalThis.dbzEngine = { version: ENGINE_VERSION, keys, getState, setState, saveData, storyStarted,
+    stateLabel: (k, s) => { const d = CFG.chars[k].states[s] || {}; return d.desc || d.label || s; },
+    places: PLACES, tanOn, removeMessage, sys };
 
   return { checkConfig, parsePicArgs, parseClassifier, mergeStates, cleanScene, buildPrompt, imageTags,
            classifierPrompt, helpText, getState, setState, ensureOpening, onMessage, allStates };
