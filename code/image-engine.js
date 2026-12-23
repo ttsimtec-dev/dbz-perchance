@@ -63,6 +63,8 @@
 //  customData.story); globalThis.dbzEngine exposes state helpers to shared/code/session.js.
 //  v1.9.1 (test 11: thread customData was sometimes not saved): outfit, place and story are also
 //  kept in the customData of the thread's own messages (start note, pictures) as a fallback.
+//  v1.9.3: optional CFG.chars[k].short = the name used in /stany and /komendy commands (e.g. "a18");
+//    without it: first letters-only alias, else the key (as before).
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -72,7 +74,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.9.2";
+const ENGINE_VERSION = "1.9.3";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -204,7 +206,7 @@ const ENG = (() => {
 
   // ---- help ----
   // short name for commands: first alias made only of letters (Chichi -> chichi), else the key
-  const shortName = k => ((CFG.chars[k].aliases || []).find(a => /^[a-z]+$/i.test(a)) || k).toLowerCase();
+  const shortName = k => (CFG.chars[k].short || (CFG.chars[k].aliases || []).find(a => /^[a-z]+$/i.test(a)) || k).toLowerCase();
   function helpText() {   // /stany: outfits with ready commands
     const st = getState();
     const blocks = keys.map(k => {
