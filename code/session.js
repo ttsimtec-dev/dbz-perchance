@@ -1,5 +1,5 @@
 // =====================================================================
-//  shared/code/session.js  ·  session v1.1.2 (2026-12-17, M5)
+//  shared/code/session.js  ·  session v1.2.0 (2026-12-26)
 //  Story state per thread, with no work for the player:
 //  - customData.story = { stage 1-4, known }: set by /start (scene or "etap X wie tak"), then kept up
 //    to date by a quiet check every few AI replies (never goes down on its own)
@@ -13,11 +13,16 @@
 //  note only the AI sees ("Story state from now on: …"), which the model follows and which is always
 //  saved; the state is read back from those notes when customData is empty; /wczytaj opens like
 //  /start (the AI writes the first scene of the continuation from the summary).
+//  v1.2.0 (Mrs. Brief tests 3-5, Android 18 test 5: the model sometimes copies an earlier reply almost word
+//  for word, and once it starts it keeps doing it): anti-repeat – every new AI reply is compared with the
+//  last 8 (overlap of 4-word chunks; normal replies 0-0.3, copies 0.6-1.0); above 0.45 it is rewritten once
+//  with a "write something new and move the scene forward" instruction. The new text is kept only if it is
+//  itself not a copy.
 //  Needs `oc`, `CFG` (CFG.story = { secret, stages: [4 descriptions] }) and globalThis.dbzEngine
 //  (image-engine.js v1.9.0+, loaded first).
 // =====================================================================
 {
-  const SESSION_VERSION = "1.1.2";
+  const SESSION_VERSION = "1.2.0";
   const E = globalThis.dbzEngine;
   const S = (typeof CFG !== "undefined" && CFG.story) || null;
   const CHECK_EVERY = 3;                       // AI replies between quiet checks
@@ -167,13 +172,49 @@
       content: `Write the opening scene of this story as ${CFG.main}'s first message. It is a direct continuation of what already happened between ${CFG.main} and Ron: ${summary || "(no summary)"} ${CFG.main} remembers all of it. ${stateNote(story)}${where ? ` The scene starts at ${where}` : " The scene starts"}${wearing ? `, ${CFG.main} wearing ${wearing}` : ""}, right where the story left off.` });
   }
 
+  // ---- v1.2.0: anti-repeat ----
+  const REPEAT_LIMIT = 0.45;
+  const words = t => String(t || "").replace(/<[^>]*>/g, " ").toLowerCase().replace(/[*"“”.,!?…—–:;()\[\]-]/g, " ").split(/\s+/).filter(Boolean);
+  const chunks = t => { const w = words(t), out = new Set(); for (let i = 0; i + 4 <= w.length; i++) out.add(w.slice(i, i + 4).join(" ")); return out; };
+  const overlap = (a, b) => { if (!a.size || !b.size) return 0; let c = 0; for (const x of a) if (b.has(x)) c++; return c / Math.min(a.size, b.size); };
+  const worstOverlap = (text, msgs) => { const a = chunks(text); return msgs.reduce((mx, m) => Math.max(mx, overlap(a, chunks(m.content))), 0); };
+  let fixing = false;
+  async function antiRepeat(message) {
+    if (fixing || !message || !message.content) return;
+    const all = oc.thread.messages;
+    const at = all.lastIndexOf(message);
+    const before = all.slice(0, at >= 0 ? at : all.length);
+    const prevAi = before.filter(m => m.author === "ai" && !(m.customData && (m.customData.engine || m.customData.pic))).slice(-8);
+    if (!prevAi.length || worstOverlap(message.content, prevAi) < REPEAT_LIMIT) return;
+    fixing = true;
+    try {
+      const context = before
+        .filter(m => (m.author === "ai" || m.author === "user") && !String(m.content || "").trim().startsWith("/")
+                     && !(m.customData && (m.customData.engine || m.customData.pic)))
+        .slice(-10)
+        .map(m => `${m.author === "ai" ? CFG.main : "Ron"}: ${String(m.content).replace(/<[^>]*>/g, " ").slice(0, 1200)}`)
+        .join("\n\n");
+      const role = String(oc.character.roleInstruction || "").slice(0, 4000);
+      const remind = String((oc.thread.character && oc.thread.character.reminderMessage) || oc.character.reminderMessage || "");
+      const r = await oc.generateText({
+        instruction: `${role}\n\n${remind}\n\nThe roleplay so far:\n---\n${context}\n---\nThis draft of ${CFG.main}'s next reply repeats her earlier replies almost word for word, which is forbidden:\n"""${String(message.content).slice(0, 1200)}"""\nWrite ${CFG.main}'s next reply to Ron's last message again. It must be completely new: a different opening, different sentences and a different thought, no question or offer she already made, and it moves the scene forward with a new action of hers. Same format: narration in *asterisks* in third person, dialogue in quotes, one short thought in ***triple asterisks***, two or three paragraphs. Write only the reply.`,
+      });
+      const t = textOf(r).trim();
+      if (t && t.length > 80 && worstOverlap(t, [...prevAi, message]) < REPEAT_LIMIT) message.content = t;
+    } catch (e) { try { console.warn("[session] anti-repeat", e); } catch (_) {} }
+    finally { fixing = false; }
+  }
+
   // ---- events ----
   let aiReplies = 0;
   oc.thread.on("MessageAdded", async function ({ message }) {
     if (!message) return;
-    if (message.author === "ai" && S) {
-      updateReminder();
-      if (++aiReplies % CHECK_EVERY === 0) check();
+    if (message.author === "ai") {
+      await antiRepeat(message);
+      if (S) {
+        updateReminder();
+        if (++aiReplies % CHECK_EVERY === 0) check();
+      }
       return;
     }
     if (message.author !== "user") return;
