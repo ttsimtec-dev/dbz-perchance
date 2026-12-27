@@ -18,11 +18,13 @@
 //  last 8 (overlap of 4-word chunks; normal replies 0-0.3, copies 0.6-1.0); above 0.45 it is rewritten once
 //  with a "write something new and move the scene forward" instruction. The new text is kept only if it is
 //  itself not a copy.
+//  v1.2.1: only replies with at least 15 four-word chunks are checked (a short line like "Yes." could share
+//  all its few chunks with an earlier reply and be rewritten for nothing).
 //  Needs `oc`, `CFG` (CFG.story = { secret, stages: [4 descriptions] }) and globalThis.dbzEngine
 //  (image-engine.js v1.9.0+, loaded first).
 // =====================================================================
 {
-  const SESSION_VERSION = "1.2.0";
+  const SESSION_VERSION = "1.2.1";
   const E = globalThis.dbzEngine;
   const S = (typeof CFG !== "undefined" && CFG.story) || null;
   const CHECK_EVERY = 3;                       // AI replies between quiet checks
@@ -185,7 +187,7 @@
     const at = all.lastIndexOf(message);
     const before = all.slice(0, at >= 0 ? at : all.length);
     const prevAi = before.filter(m => m.author === "ai" && !(m.customData && (m.customData.engine || m.customData.pic))).slice(-8);
-    if (!prevAi.length || worstOverlap(message.content, prevAi) < REPEAT_LIMIT) return;
+    if (!prevAi.length || chunks(message.content).size < 15 || worstOverlap(message.content, prevAi) < REPEAT_LIMIT) return;
     fixing = true;
     try {
       const context = before
