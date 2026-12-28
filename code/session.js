@@ -18,13 +18,15 @@
 //  last 8 (overlap of 4-word chunks; normal replies 0-0.3, copies 0.6-1.0); above 0.45 it is rewritten once
 //  with a "write something new and move the scene forward" instruction. The new text is kept only if it is
 //  itself not a copy.
+//  v1.2.2 (engine v1.10.0, two forms): the reminder and /stan say which form the character is in
+//    (e.g. "She is now Lilith, in her demon form"), so the text keeps track of it.
 //  v1.2.1: only replies with at least 15 four-word chunks are checked (a short line like "Yes." could share
 //  all its few chunks with an earlier reply and be rewritten for nothing).
 //  Needs `oc`, `CFG` (CFG.story = { secret, stages: [4 descriptions] }) and globalThis.dbzEngine
 //  (image-engine.js v1.9.0+, loaded first).
 // =====================================================================
 {
-  const SESSION_VERSION = "1.2.1";
+  const SESSION_VERSION = "1.2.2";
   const E = globalThis.dbzEngine;
   const S = (typeof CFG !== "undefined" && CFG.story) || null;
   const CHECK_EVERY = 3;                       // AI replies between quiet checks
@@ -50,8 +52,10 @@
     const s = getStory();
     const line = `Current state: romance stage ${s.stage} (${S.stages[s.stage - 1]}). ` +
       (s.known ? `Ron already knows ${secretName()}; she told him herself and answers him openly.` : `Ron does not know ${secretName()} yet.`);
+    const f = E && E.formOf && CFG.chars[CFG.main].form;
+    const formLine = f ? (E.formOf(CFG.main) === f.alt ? ` She is now ${f.label || "in her other form"}, in her ${f.alt} form.` : ` She is in her ${f.base} form.`) : "";
     if (!oc.thread.character) oc.thread.character = {};
-    oc.thread.character.reminderMessage = `${oc.character.reminderMessage || ""}\n${line}`.trim();
+    oc.thread.character.reminderMessage = `${oc.character.reminderMessage || ""}\n${line}${formLine}`.trim();
   }
   // v1.1.1 (test 12: the model kept "she hadn't told him yet"): the note says how it came about and
   // that it is binding, with the character's own wording (CFG.story.knownNote / unknownNote)
@@ -110,7 +114,7 @@
     const s = getStory(), st = E ? E.getState() : {}, cd = data();
     const tan = E && E.tanOn(CFG.main);
     return `📍 **Stan** · etap **${s.stage}**${S ? ` (${S.stages[s.stage - 1].split(":")[0]})` : ""} · tajemnica: **${s.known ? "Ron wie" : "Ron nie wie"}**` +
-      ` · strój: ${E ? E.keys.map(k => `${k}=${st[k]}`).join(", ") : "?"}${lastPlace() ? ` · miejsce: ${lastPlace()}` : ""}${tan ? " · opalenizna" : ""}` +
+      ` · strój: ${E ? E.keys.map(k => `${k}=${st[k]}`).join(", ") : "?"}${lastPlace() ? ` · miejsce: ${lastPlace()}` : ""}${tan ? " · opalenizna" : ""}${E && E.formOf && E.formOf(CFG.main) ? ` · forma: **${E.formOf(CFG.main)}**` : ""}` +
       `\nZmiana: \`/etap N\`, \`/wie tak\` / \`/wie nie\` · zapis: \`/zapisz\``;
   }
 

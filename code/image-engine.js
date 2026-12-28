@@ -65,6 +65,18 @@
 //  kept in the customData of the thread's own messages (start note, pictures) as a fallback.
 //  v1.9.3: optional CFG.chars[k].short = the name used in /stany and /komendy commands (e.g. "a18");
 //    without it: first letters-only alias, else the key (as before).
+//  v1.10.0 (Mrs. Lili, chat test 22: after the change Lilith still wore Lili's robe, but every
+//    picture drew the human, because each day outfit sets hair "human"): optional two forms,
+//    CFG.chars[k].form = { base: "human", alt: "demon", label: "Lilith", hint, worn, swap }.
+//    The form is kept per thread (customData.form), set by the classifier's FORM line, by
+//    "/forma demon|human", or by a hair token in /pic ("/pic lili demon"). In the alt form the
+//    base hair of an outfit becomes the alt hair (her clothes, her demon body), `worn` tags are
+//    added to base-form outfits (e.g. clothes too tight), and `swap` maps states (nude -> demon).
+//    The form decides both ways (player 2026-12-28): in the base form an alt outfit (the queen's
+//    gown) is worn by the base body (Lili in the gown); forcing an outfit never changes the form.
+//    A form name in /pic counts only at the end of a comma part ("/pic lili robe demon"); inside a
+//    note ("curled demon horns") it stays a note (portrait test 2026-12-28).
+//    Status line, /stan and the session reminder show the form.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -74,7 +86,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.9.3";
+const ENGINE_VERSION = "1.10.0";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -118,6 +130,10 @@ const ENG = (() => {
       for (const s of Object.keys(c.nameWeights || {})) if (!c.states[s]) out.push(`${k}: nameWeights "${s}" nie istnieje`);
       for (const [id, o] of Object.entries(c.outfits || {}))
         if (o.hair && !(c.hair && c.hair.variants[o.hair])) out.push(`${k}: outfits.${id}.hair "${o.hair}" nie istnieje`);
+      if (c.form) {
+        for (const h of [c.form.base, c.form.alt]) if (!(c.hair && c.hair.variants[h])) out.push(`${k}: form "${h}" nie jest fryzurą (hair.variants)`);
+        for (const [a, b] of Object.entries(c.form.swap || {})) if (!c.states[a] || !c.states[b]) out.push(`${k}: form.swap ${a}->${b}: nieznany stan`);
+      }
     }
     CFG.negRules.forEach((r, i) => {
       const c = CFG.chars[r.who];
@@ -194,6 +210,18 @@ const ENG = (() => {
     return outfitOf(k, s) || ((oc.thread.customData || {}).lastOutfit || {})[k] || outfitOf(k, c.defaultState);
   }
   const tanOn = k => !!(((oc.thread.customData || {}).tan || {})[k]);
+  // ---- two forms (optional CFG.chars[k].form) ----
+  const formOf = k => { const f = CFG.chars[k].form; if (!f) return null;
+    const v = ((oc.thread.customData || {}).form || {})[k]; return v === f.alt ? f.alt : f.base; };
+  const altOn = k => !!CFG.chars[k].form && formOf(k) === CFG.chars[k].form.alt;
+  function setForm(k, v) { saveData({ form: { ...((oc.thread.customData || {}).form || {}), [k]: v } }); }
+  // nude in the alt form = the alt nude state (and back), so the body matches the form
+  function formState(k, s) {
+    const f = CFG.chars[k].form; if (!f || !f.swap) return s;
+    if (altOn(k)) return f.swap[s] || s;
+    const back = Object.entries(f.swap).find(([b, a]) => a === s);
+    return back ? back[0] : s;
+  }
 
   // ---- discovery-gated secret (optional CFG.secret) ----
   // CFG.secret = { who: "Chi-Chi", label: "...", classifierHint: "..." }
@@ -221,18 +249,32 @@ const ENG = (() => {
     const ex = c0.outfits ? `${Object.keys(c0.outfits)[0]} topless` : (Object.keys(c0.states)[1] || "dressed");
     return `👗 **Stroje** (skopiuj komendę; stroje kilku osób łącz przecinkiem, np. \`/pic ${shortName(keys[0])} ${ex}, ${keys[1] ? shortName(keys[1]) + " dressed" : "x2"}\`)\n\n${blocks.join("\n\n")}${sec}`;
   }
+  // the two forms, in plain words (in /stany and /forma)
+  function formHelp(k) {
+    const c = CFG.chars[k], f = c.form, n = shortName(k);
+    if (!f) return "";
+    const altName = f.label || f.alt, baseName = f.baseLabel || k;
+    const swaps = Object.entries(f.swap || {}).map(([b, a]) => `\`/pic ${n} ${a}\` (${(c.states[a] || {}).label || a})`).join(", ");
+    return `🌗 **Formy** – teraz: **${altOn(k) ? `${altName} (${f.alt})` : `${baseName} (${f.base})`}**. Każdy strój działa w obu formach: o wyglądzie decyduje forma, nie strój.
+- \`/forma ${f.alt}\` – od teraz ${altName} na każdym obrazie (zostaje w wątku)
+- \`/forma ${f.base}\` – od teraz ${baseName} na każdym obrazie
+- \`/pic ${n} <strój> ${f.alt}\` albo \`/pic ${n} <strój> ${f.base}\` – ten obraz w tej formie (forma też zostaje), np. \`/pic ${n} robe ${f.alt}\`
+${swaps ? `- nago w formie ${f.alt}: ${swaps}\n` : ""}- forma zmienia się też sama, gdy w historii nastąpi przemiana albo świt; jeśli obraz się pomyli, popraw przez \`/forma\``;
+  }
   function wardrobeHelp(k, st) {
     const c = CFG.chars[k], n = shortName(k), cur = currentOutfit(k, st[k]);
     const rows = Object.entries(c.outfits).map(([id, o]) => {
       const vers = ["partial", "topless"].filter(v => o[v]);
       const now = cur !== id ? "" : outfitOf(k, st[k]) ? ` **(teraz${verOf(k, st[k]) !== "dressed" ? ": " + verOf(k, st[k]) : ""})**` : " (ostatni strój)";
-      return `- \`/pic ${n} ${id}\` – ${o.label}${o.hair ? ` · włosy: ${o.hair}` : ""}${vers.length ? ` · też ${vers.map(v => `\`${v}\``).join(", ")}` : ""}${now}`;
+      const own = c.form && o.hair === c.form.alt ? ` · strój ${c.form.label || c.form.alt}` : c.form ? "" : o.hair ? ` · włosy: ${o.hair}` : "";
+      return `- \`/pic ${n} ${id}\` – ${o.label}${own}${vers.length ? ` · też ${vers.map(v => `\`${v}\``).join(", ")}` : ""}${now}`;
     });
     const other = Object.entries(c.states).filter(([s, v]) => !v.outfit)
       .map(([s, v]) => `\`/pic ${n} ${s}\` – ${v.label}${st[k] === s ? " **(teraz)**" : ""}`);
-    const hair = c.hair ? `\nFryzura: ${Object.keys(c.hair.variants).map(h => `\`${h}\``).join(", ")} (dopisz w /pic, np. \`/pic ${n} nude down\`)` : "";
+    const hv = c.hair ? Object.keys(c.hair.variants).filter(h => !c.form || (h !== c.form.base && h !== c.form.alt)) : [];
+    const hair = hv.length ? `\nFryzura: ${hv.map(h => `\`${h}\``).join(", ")} (dopisz w /pic, np. \`/pic ${n} nude ${hv[0]}\`)` : "";
     const tan = c.tan ? `\nOpalenizna: ${tanOn(k) ? "**włączona**" : "wyłączona"} – \`/pic ${n} tan\` włącza (zostaje w wątku), \`/pic tan off\` wyłącza` : "";
-    return `**${k}** – strój: \`/pic ${n} <strój>\`, wersja: \`/pic ${n} <strój> topless\` albo sama wersja dla obecnego stroju: \`/pic ${n} partial\`\n${rows.join("\n")}${other.length ? `\nInne: ${other.join(", ")}` : ""}${hair}${tan}`;
+    return `${c.form ? formHelp(k) + "\n\n" : ""}**${k}** – strój: \`/pic ${n} <strój>\`, wersja: \`/pic ${n} <strój> partial\` (ubranie podwinięte, rozchylone albo odsunięte) albo \`topless\` (odsłonięty biust); sama wersja dla obecnego stroju: \`/pic ${n} partial\`\n${rows.join("\n")}${other.length ? `\nInne: ${other.join(", ")}` : ""}${hair}${tan}`;
   }
   function placesText() {     // /miejsca
     const rows = Object.entries(PLACES).map(([id, p]) => `- \`/pic ${id}\` – ${p.label}`);
@@ -258,7 +300,7 @@ ${(globalThis.dbzModules || {}).session ? `**Sesja**
 - \`/zapisz\` – zapis z podsumowaniem do skopiowania, \`/wczytaj <zapis>\` – ciąg dalszy w nowym wątku; \`/wczytaj <zapis>\` + \`/start N\` – nowa scena z pamięcią poprzedniej
 - \`/etap N\`, \`/wie tak|nie\` – popraw etap lub tajemnicę; \`/start N etap X wie tak\` – scena od wybranego stanu
 ` : ""}**Inne**
-- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
+${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
   // ---- argument parsing for /pic ----
@@ -283,7 +325,13 @@ ${(globalThis.dbzModules || {}).session ? `**Sesja**
     let copies = 1;
     text = text.replace(/\bx([1-4])\b/i, (m, n) => { copies = +n; return " "; });
     const hair = [];
-    if (hairRe) text = text.replace(hairRe, m => { hair.push(m.toLowerCase()); return " "; });
+    // a form name counts only at the end of a comma part ("/pic lili robe demon", "…demon, smiling"),
+    // not inside a note ("curled demon horns")
+    const formNames = new Set(keys.flatMap(k => CFG.chars[k].form ? [CFG.chars[k].form.base, CFG.chars[k].form.alt] : []));
+    if (hairRe) text = text.replace(hairRe, (m, _g, off, all) => {
+      const w = m.toLowerCase();
+      if (formNames.has(w) && !/^\s*(,|$)/.test(all.slice(off + m.length))) return m;
+      hair.push(w); return " "; });
     let style = threadStyle();
     text = text.replace(styleRe, m => { style = m.toLowerCase(); return " "; });
     let size = null;
@@ -335,7 +383,7 @@ FRAME: one of close-up, upper body, cowboy shot, full body (prefer cowboy shot o
 ${Object.keys(PLACES).length ? `PLACE: one of ${Object.entries(PLACES).map(([id, p]) => `${id} (${p.desc})`).join(", ")}, or none (the known place where this moment happens; none if it is somewhere else)\n` : ""}ANGLE: one of ${ANGLES.join(", ")} (a dynamic camera angle that fits the moment; vary it, use front view only when the character faces the viewer head-on)
 LIGHT: English tags for lighting, time of day, weather and mood (max 25 words), concrete and vivid, always with a directional light source and shadows (never flat even light; outdoors in daytime prefer golden hour, backlighting, dappled shade or sun from the side over midday sun), e.g. light sources, flashes, rain, steam. Examples: "warm golden sunlight streaming through window, sunbeams, light rays, backlighting, warm color grading, romantic atmosphere" or "warm lamplight, candlelight glow, warm color grading, romantic atmosphere" or "moonlight streaming through window, soft blue glow, light particles, cinematic lighting"
 
-${CFG.secret ? `SECRET: yes or no (current: ${secretKnown() ? "yes" : "no"}). ${CFG.secret.classifierHint}\n` : ""}
+${keys.filter(k => present.includes(k) && CFG.chars[k].form).map(k => `FORM: ${CFG.chars[k].form.base} or ${CFG.chars[k].form.alt} (current: ${formOf(k)}). ${CFG.chars[k].form.hint || ""}\n`).join("")}${CFG.secret ? `SECRET: yes or no (current: ${secretKnown() ? "yes" : "no"}). ${CFG.secret.classifierHint}\n` : ""}
 AVOID: up to 10 comma-separated English tags that would contradict this moment (e.g. "daylight, sunny sky" for a night storm, "standing" for someone sitting in water)
 Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open; "topless" = breasts bare; "nude" = no clothes. Keep the current state unless the text clearly says clothes were changed or removed.`;
   }
@@ -378,6 +426,8 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (pl && PLACES[pl[1].toLowerCase()]) out.place = pl[1].toLowerCase();
     const av = txt.match(/^\s*AVOID\s*:\s*(.+)$/im);
     if (av) out.avoid = tagsOnly(av[1].replace(/'/g, ""), 4);
+    const fo = txt.match(/^\s*FORM\s*:\s*([a-z]+)/im);
+    if (fo) out.form = fo[1].toLowerCase();
     const sc = txt.match(/^\s*SECRET\s*:\s*(yes|no)/im);
     if (sc) out.secret = sc[1].toLowerCase() === "yes";
     return out;
@@ -481,11 +531,16 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
         const forcedHair = hairList.find(x => c.hair.variants[x]);
         const o = c.outfits && c.outfits[currentOutfit(k, st[k])];
         const oHair = stDef.hair || (o && o.hair);
-        const h = forcedHair || (c.hair.variants[oHair] ? oHair : c.hair.default);
+        let h = forcedHair || (c.hair.variants[oHair] ? oHair : c.hair.default);
+        // alt form (e.g. Lilith in Lili's robe): her clothes, the alt body
+        const baseWorn = !forcedHair && altOn(k) && h === c.form.base;
+        if (baseWorn) h = c.form.alt;
+        else if (!forcedHair && c.form && !altOn(k) && h === c.form.alt && o && outfitOf(k, st[k])) h = c.form.base;
         hairOf[k] = h;
         if (c.hair.variants[h].tags) parts.push(c.hair.variants[h].tags);
         if (!forcedHair && o && o.hairExtra && h === o.hair) parts.push(o.hairExtra);
         if (c.hair.variants[h].neg) neg.push(c.hair.variants[h].neg);
+        if (baseWorn && o && outfitOf(k, st[k]) && c.form.worn) parts.push(c.form.worn);
       }
       const hide = CFG.secret && CFG.secret.who === k && !secretKnown() && stDef.hidden;
       const up = !hide && isClose(frame) && stDef.upper;
@@ -554,6 +609,8 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       const c = parseClassifier(textOf(r));
       st = mergeStates(st, c.states);
       if (CFG.secret && c.secret === true && !secretKnown()) setSecret(true);   // sticky: once known, stays known
+      for (const k of present) { const f = CFG.chars[k].form;
+        if (f && (c.form === f.alt || c.form === f.base)) setForm(k, c.form); }
       scene = c.scene;
       light = c.light;
       frame = c.frame || "";
@@ -561,7 +618,14 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       place = c.place || "";
       avoid = c.avoid || "";
     } catch (e) { warn("klasyfikator:", e); }
+    // "/pic lili demon" / "/pic lili human": the player's form wins and stays
+    for (const k of present) { const f = CFG.chars[k].form;
+      if (f) { const h = a.hair.find(x => x === f.alt || x === f.base); if (h) setForm(k, h);
+               else { const sd = a.forced[k] && CFG.chars[k].states[a.forced[k]] || {};
+                      const fs = sd.outfit ? null : sd.hair;   // "/pic lili demon" (a state) sets it, an outfit does not
+                      if (fs === f.alt || fs === f.base) setForm(k, fs); } } }
     st = { ...st, ...a.forced };
+    for (const k of present) if (CFG.chars[k].form) st[k] = formState(k, st[k]);
     for (const [k, v] of Object.entries(a.forcedVer)) {   // "/pic chichi topless": version of the current outfit
       const s = withVersion(k, currentOutfit(k, st[k]), v);
       if (s) st[k] = s;
@@ -578,7 +642,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
                             light: cleanScene(light, present), size: a.size, style: a.style,
                             frame, angle, place, avoid: cleanScene(avoid, present) });
     let content = imageTags(p, a.copies);
-    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
+    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
     sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}) } });
   }
 
@@ -609,6 +673,14 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       + "\n\n\`/styl s2\` ustawia styl w tym wątku, \`/pic s3\` zmienia go dla jednego obrazu.");
   }
 
+  function cmdForm(args) {
+    const k = keys.find(x => CFG.chars[x].form);
+    if (!k) { sys("Ta postać nie ma dwóch form."); return; }
+    const f = CFG.chars[k].form, a = String(args).trim().toLowerCase();
+    if (a === f.alt || a === f.base) setForm(k, a);
+    sys(formHelp(k));
+    if (globalThis.dbzSession) globalThis.dbzSession.update();
+  }
   function cmdSecret(args) {
     if (!CFG.secret) { sys("Ta postać nie ma tajemnicy."); return; }
     const a = args.trim().toLowerCase();
@@ -697,7 +769,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
 
   async function onMessage({ message }) {
     if (!message || message.author !== "user") return;
-    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
+    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|forma|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
     if (!m) return;
     const cmd = m[1].toLowerCase(), args = m[2] || "";
     removeMessage(message);
@@ -715,12 +787,13 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     else if (cmd === "otwarcie") cmdOpening(args);
     else if (cmd === "styl") cmdStyle(args);
     else if (cmd === "sekret") cmdSecret(args);
+    else if (cmd === "forma") cmdForm(args);
   }
 
   // for shared/code/session.js (save / load)
   globalThis.dbzEngine = { version: ENGINE_VERSION, keys, getState, setState, saveData, storyStarted,
     stateLabel: (k, s) => { const d = CFG.chars[k].states[s] || {}; return d.desc || d.label || s; },
-    places: PLACES, tanOn, removeMessage, sys };
+    places: PLACES, tanOn, formOf, removeMessage, sys };
 
   return { checkConfig, parsePicArgs, parseClassifier, mergeStates, cleanScene, buildPrompt, imageTags,
            classifierPrompt, helpText, getState, setState, ensureOpening, onMessage, allStates };
