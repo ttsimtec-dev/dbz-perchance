@@ -77,6 +77,11 @@
 //    A form name in /pic counts only at the end of a comma part ("/pic lili robe demon"); inside a
 //    note ("curled demon horns") it stays a note (portrait test 2026-12-28).
 //    Status line, /stan and the session reminder show the form.
+//  v1.10.1 (chat test 23: "/forma demon" said Lilith, the next /pic drew Lili): the player's form
+//    (/forma, or a form word in /pic) is locked against the classifier's FORM line until
+//    "/forma auto"; the form is also kept in the /pic and /forma messages, because the thread's
+//    customData was not saved (the export had it empty). A /start scene can set the form
+//    (scene.form, e.g. "demon" for scenes in the Demon Realm); otherwise every scene starts in the base form.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -86,7 +91,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.10.0";
+const ENGINE_VERSION = "1.10.1";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -211,10 +216,20 @@ const ENG = (() => {
   }
   const tanOn = k => !!(((oc.thread.customData || {}).tan || {})[k]);
   // ---- two forms (optional CFG.chars[k].form) ----
+  const lastMsgData = key => { const m = [...oc.thread.messages].reverse().find(m => m.customData && m.customData[key] !== undefined);
+    return m ? m.customData[key] : undefined; };
+  const formData = () => (oc.thread.customData || {}).form || lastMsgData("form") || {};
+  const formLocked = k => !!(((oc.thread.customData || {}).formLock || lastMsgData("formLock") || {})[k]);
   const formOf = k => { const f = CFG.chars[k].form; if (!f) return null;
-    const v = ((oc.thread.customData || {}).form || {})[k]; return v === f.alt ? f.alt : f.base; };
+    const v = formData()[k]; return v === f.alt ? f.alt : f.base; };
   const altOn = k => !!CFG.chars[k].form && formOf(k) === CFG.chars[k].form.alt;
-  function setForm(k, v) { saveData({ form: { ...((oc.thread.customData || {}).form || {}), [k]: v } }); }
+  // lock: true = the player chose it (the classifier may not change it), false = back to automatic
+  function setForm(k, v, lock) {
+    const patch = { form: { ...formData(), [k]: v } };
+    if (lock !== undefined) patch.formLock = { ...((oc.thread.customData || {}).formLock || lastMsgData("formLock") || {}), [k]: lock };
+    saveData(patch);
+  }
+  const formCD = () => ({ form: { ...formData() }, formLock: { ...((oc.thread.customData || {}).formLock || lastMsgData("formLock") || {}) } });
   // nude in the alt form = the alt nude state (and back), so the body matches the form
   function formState(k, s) {
     const f = CFG.chars[k].form; if (!f || !f.swap) return s;
@@ -259,7 +274,7 @@ const ENG = (() => {
 - \`/forma ${f.alt}\` – od teraz ${altName} na każdym obrazie (zostaje w wątku)
 - \`/forma ${f.base}\` – od teraz ${baseName} na każdym obrazie
 - \`/pic ${n} <strój> ${f.alt}\` albo \`/pic ${n} <strój> ${f.base}\` – ten obraz w tej formie (forma też zostaje), np. \`/pic ${n} robe ${f.alt}\`
-${swaps ? `- nago w formie ${f.alt}: ${swaps}\n` : ""}- forma zmienia się też sama, gdy w historii nastąpi przemiana albo świt; jeśli obraz się pomyli, popraw przez \`/forma\``;
+${swaps ? `- nago w formie ${f.alt}: ${swaps}\n` : ""}- ${formLocked(k) ? `**forma ustawiona przez Ciebie** – klasyfikator jej nie zmienia; \`/forma auto\` = znów zmienia się sama przy przemianie i o świcie` : `forma zmienia się sama, gdy w historii nastąpi przemiana albo świt (\`/forma ${f.alt}\` lub \`/forma ${f.base}\` ustawia ją na stałe)`}`;
   }
   function wardrobeHelp(k, st) {
     const c = CFG.chars[k], n = shortName(k), cur = currentOutfit(k, st[k]);
@@ -610,7 +625,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       st = mergeStates(st, c.states);
       if (CFG.secret && c.secret === true && !secretKnown()) setSecret(true);   // sticky: once known, stays known
       for (const k of present) { const f = CFG.chars[k].form;
-        if (f && (c.form === f.alt || c.form === f.base)) setForm(k, c.form); }
+        if (f && !formLocked(k) && (c.form === f.alt || c.form === f.base)) setForm(k, c.form); }
       scene = c.scene;
       light = c.light;
       frame = c.frame || "";
@@ -620,10 +635,10 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     } catch (e) { warn("klasyfikator:", e); }
     // "/pic lili demon" / "/pic lili human": the player's form wins and stays
     for (const k of present) { const f = CFG.chars[k].form;
-      if (f) { const h = a.hair.find(x => x === f.alt || x === f.base); if (h) setForm(k, h);
+      if (f) { const h = a.hair.find(x => x === f.alt || x === f.base); if (h) setForm(k, h, true);
                else { const sd = a.forced[k] && CFG.chars[k].states[a.forced[k]] || {};
                       const fs = sd.outfit ? null : sd.hair;   // "/pic lili demon" (a state) sets it, an outfit does not
-                      if (fs === f.alt || fs === f.base) setForm(k, fs); } } }
+                      if (fs === f.alt || fs === f.base) setForm(k, fs, true); } } }
     st = { ...st, ...a.forced };
     for (const k of present) if (CFG.chars[k].form) st[k] = formState(k, st[k]);
     for (const [k, v] of Object.entries(a.forcedVer)) {   // "/pic chichi topless": version of the current outfit
@@ -643,7 +658,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
                             frame, angle, place, avoid: cleanScene(avoid, present) });
     let content = imageTags(p, a.copies);
     content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
-    sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}) } });
+    sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}) } });
   }
 
   function cmdImg(args) {
@@ -677,8 +692,9 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     const k = keys.find(x => CFG.chars[x].form);
     if (!k) { sys("Ta postać nie ma dwóch form."); return; }
     const f = CFG.chars[k].form, a = String(args).trim().toLowerCase();
-    if (a === f.alt || a === f.base) setForm(k, a);
-    sys(formHelp(k));
+    if (a === f.alt || a === f.base) setForm(k, a, true);
+    else if (a === "auto") setForm(k, formOf(k), false);
+    sys(formHelp(k), { customData: formCD() });
     if (globalThis.dbzSession) globalThis.dbzSession.update();
   }
   function cmdSecret(args) {
@@ -730,12 +746,15 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       prompt = `(romance stage ${stage}, Ron ${known ? `already knows ${secret}` : `does not know ${secret}`}) ` + prompt.replace(/^\s*\(romance stage[^)]*\)\s*/i, "");
     }
     setState(sc.state || {});
+    // a scene can set the form (e.g. a scene in the Demon Realm starts as Lilith); automatic, not locked
+    for (const k of keys) { const f = CFG.chars[k].form;
+      if (f) setForm(k, sc.form === f.alt || sc.form === f.base ? sc.form : f.base, false); }
     saveData({ scene: i + 1, ...(stage ? { story: { stage, known } } : {}) });
     if (globalThis.dbzSession) globalThis.dbzSession.update();   // the opening already follows the stage
     sys(`🎬 Scena ${i + 1}: **${sc.title}** · strój: ${keys.map(k => `${k}=${getState()[k]}`).join(", ")}${stage ? ` · etap ${stage} · tajemnica: ${known ? "Ron wie" : "Ron nie wie"}` : ""}`);
     // hidden from the player; the AI answers it with the opening (written anew every time)
     oc.thread.messages.push({ author: "system", hiddenFrom: ["user"], expectsReply: true,
-      customData: { engine: true, scene: i + 1, state: getState(), ...(stage ? { story: { stage, known } } : {}) },
+      customData: { engine: true, scene: i + 1, state: getState(), ...(stage ? { story: { stage, known } } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}) },
       content: `Write the opening scene of this story as ${CFG.main}'s first message. Scene: ${prompt}` });
   }
 

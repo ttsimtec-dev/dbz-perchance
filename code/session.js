@@ -18,6 +18,13 @@
 //  last 8 (overlap of 4-word chunks; normal replies 0-0.3, copies 0.6-1.0); above 0.45 it is rewritten once
 //  with a "write something new and move the scene forward" instruction. The new text is kept only if it is
 //  itself not a copy.
+//  v1.3.0 (chat test 23, Videl after /wczytaj etap=4 tajemnica=tak: "lovers? who do you think you're
+//    talking to"): the thread's saved reminder still said "stage 1, Ron does not know" – changes to
+//    oc.thread.character / customData were not saved, so the model got the old state at the end of
+//    every prompt. Now the reminder carries no state at all (only the character's own reminder),
+//    and the binding STORY STATE note (stage, who knows, form) is a message that moves to the end
+//    of the chat after every reply of hers – messages are always saved.
+//    The note also says which form she is in and how she acts in it (form.altNote / baseNote).
 //  v1.2.2 (engine v1.10.0, two forms): the reminder and /stan say which form the character is in
 //    (e.g. "She is now Lilith, in her demon form"), so the text keeps track of it.
 //  v1.2.1: only replies with at least 15 four-word chunks are checked (a short line like "Yes." could share
@@ -26,7 +33,7 @@
 //  (image-engine.js v1.9.0+, loaded first).
 // =====================================================================
 {
-  const SESSION_VERSION = "1.2.2";
+  const SESSION_VERSION = "1.3.0";
   const E = globalThis.dbzEngine;
   const S = (typeof CFG !== "undefined" && CFG.story) || null;
   const CHECK_EVERY = 3;                       // AI replies between quiet checks
@@ -47,23 +54,38 @@
   };
   const secretName = () => (S && S.secret) || "the secret";
 
+  // v1.3.0: the reminder holds no state (it was saved stale); the state lives in the moving note
   function updateReminder() {
-    if (!S) return;
-    const s = getStory();
-    const line = `Current state: romance stage ${s.stage} (${S.stages[s.stage - 1]}). ` +
-      (s.known ? `Ron already knows ${secretName()}; she told him herself and answers him openly.` : `Ron does not know ${secretName()} yet.`);
-    const f = E && E.formOf && CFG.chars[CFG.main].form;
-    const formLine = f ? (E.formOf(CFG.main) === f.alt ? ` She is now ${f.label || "in her other form"}, in her ${f.alt} form.` : ` She is in her ${f.base} form.`) : "";
-    if (!oc.thread.character) oc.thread.character = {};
-    oc.thread.character.reminderMessage = `${oc.character.reminderMessage || ""}\n${line}${formLine}`.trim();
+    const base = oc.character.reminderMessage || "";
+    const cur = oc.thread.character || {};
+    if (cur.reminderMessage !== base) oc.thread.character = { ...cur, reminderMessage: base };
   }
   // v1.1.1 (test 12: the model kept "she hadn't told him yet"): the note says how it came about and
   // that it is binding, with the character's own wording (CFG.story.knownNote / unknownNote)
+  function formText() {
+    const f = E && E.formOf && CFG.chars[CFG.main] && CFG.chars[CFG.main].form;
+    if (!f) return "";
+    // optional per-form behaviour from the config (CFG.chars[main].form.altNote / baseNote)
+    return E.formOf(CFG.main) === f.alt ? ` She is now ${f.label || "in her other form"}, in her ${f.alt} form.${f.altNote ? " " + f.altNote : ""}`
+                                        : ` She is in her ${f.base} form.${f.baseNote ? " " + f.baseNote : ""}`;
+  }
   function stateNote(s) {
     if (!S) return "";
     return `STORY STATE (binding, it overrides the opening, earlier messages and any lorebook line about who knows): romance stage ${s.stage} – ${S.stages[s.stage - 1]}. ` +
       (s.known ? `Ron already knows ${secretName()}. ${S.knownNote || `${CFG.main} knows that he knows and no longer hides it from him.`}`
-               : `Ron does not know ${secretName()}. ${S.unknownNote || `${CFG.main} still hides it from him.`}`);
+               : `Ron does not know ${secretName()}. ${S.unknownNote || `${CFG.main} still hides it from him.`}`) + formText();
+  }
+  // v1.3.0: one state note that always sits near the end of the chat: moved just before her latest
+  // reply after every reply (not after it, so "regenerate" still works on her reply)
+  function refreshNote(before) {
+    if (!S) return;
+    const msgs = oc.thread.messages;
+    const story = getStory();
+    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].customData && msgs[i].customData.stateNote) msgs.splice(i, 1);
+    const note = { author: "system", hiddenFrom: ["user"], expectsReply: false,
+      content: `[${stateNote(story)}]`, customData: { engine: true, stateNote: true, story } };
+    const at = before ? msgs.lastIndexOf(before) : -1;
+    if (at >= 0) msgs.splice(at, 0, note); else msgs.push(note);
   }
   // quiet = no note in the chat (e.g. the start note already says it)
   function setStory(patch, quiet = false) {
@@ -71,9 +93,9 @@
     const story = { ...before, ...patch };
     save({ story });
     updateReminder();
-    if (!quiet && (story.stage !== before.stage || story.known !== before.known))
-      oc.thread.messages.push({ author: "system", hiddenFrom: ["user"], expectsReply: false,
-        content: `[${stateNote(story)}]`, customData: { engine: true, story } });
+    // the story is kept in a message too (customData is not always saved)
+    if (!quiet && (story.stage !== before.stage || story.known !== before.known)) refreshNote();
+    else if (!quiet) refreshNote();
   }
 
   // ---- story so far, for the quiet check and the summary ----
@@ -219,6 +241,7 @@
       await antiRepeat(message);
       if (S) {
         updateReminder();
+        refreshNote(message);
         if (++aiReplies % CHECK_EVERY === 0) check();
       }
       return;
