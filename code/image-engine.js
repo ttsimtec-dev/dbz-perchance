@@ -82,6 +82,13 @@
 //    "/forma auto"; the form is also kept in the /pic and /forma messages, because the thread's
 //    customData was not saved (the export had it empty). A /start scene can set the form
 //    (scene.form, e.g. "demon" for scenes in the Demon Realm); otherwise every scene starts in the base form.
+//  v1.10.2 (player: "why 'naga' and not nude like everywhere?"): with two forms /stany lists only
+//    nude / erect ("in the current form"), and the form help says /pic lili nude demon.
+//  v1.11.0 (player 2027-01-01): /pov – 30 ready-made shots for every character (button 🎥 POV). The
+//    outfit, place and light still come from the story (classifier); the shot brings the pose,
+//    the camera and the minimum undress (ver: topless / partial / nude). Ron is never drawn: shots
+//    1-20 are from his point of view or, with "cień", only his shadow; shots 21-30 are solo. The shot
+//    list lives in the private studio (shared/private/pov-shots.js, CFG.pov), not in this public file.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -91,7 +98,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.10.1";
+const ENGINE_VERSION = "1.11.0";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -269,12 +276,13 @@ const ENG = (() => {
     const c = CFG.chars[k], f = c.form, n = shortName(k);
     if (!f) return "";
     const altName = f.label || f.alt, baseName = f.baseLabel || k;
-    const swaps = Object.entries(f.swap || {}).map(([b, a]) => `\`/pic ${n} ${a}\` (${(c.states[a] || {}).label || a})`).join(", ");
+    // v1.10.2 (player: "why naga and not nude like everywhere?"): the same nude / erect in both forms
+    const swaps = Object.keys(f.swap || {}).map(b => `\`/pic ${n} ${b} ${f.alt}\``).join(", ");
     return `🌗 **Formy** – teraz: **${altOn(k) ? `${altName} (${f.alt})` : `${baseName} (${f.base})`}**. Każdy strój działa w obu formach: o wyglądzie decyduje forma, nie strój.
 - \`/forma ${f.alt}\` – od teraz ${altName} na każdym obrazie (zostaje w wątku)
 - \`/forma ${f.base}\` – od teraz ${baseName} na każdym obrazie
 - \`/pic ${n} <strój> ${f.alt}\` albo \`/pic ${n} <strój> ${f.base}\` – ten obraz w tej formie (forma też zostaje), np. \`/pic ${n} robe ${f.alt}\`
-${swaps ? `- nago w formie ${f.alt}: ${swaps}\n` : ""}- ${formLocked(k) ? `**forma ustawiona przez Ciebie** – klasyfikator jej nie zmienia; \`/forma auto\` = znów zmienia się sama przy przemianie i o świcie` : `forma zmienia się sama, gdy w historii nastąpi przemiana albo świt (\`/forma ${f.alt}\` lub \`/forma ${f.base}\` ustawia ją na stałe)`}`;
+${swaps ? `- nago: te same komendy co zawsze, w formie, w której jest teraz (\`/pic ${n} nude\`); w drugiej formie dopisz ją: ${swaps}\n` : ""}- ${formLocked(k) ? `**forma ustawiona przez Ciebie** – klasyfikator jej nie zmienia; \`/forma auto\` = znów zmienia się sama przy przemianie i o świcie` : `forma zmienia się sama, gdy w historii nastąpi przemiana albo świt (\`/forma ${f.alt}\` lub \`/forma ${f.base}\` ustawia ją na stałe)`}`;
   }
   function wardrobeHelp(k, st) {
     const c = CFG.chars[k], n = shortName(k), cur = currentOutfit(k, st[k]);
@@ -284,8 +292,10 @@ ${swaps ? `- nago w formie ${f.alt}: ${swaps}\n` : ""}- ${formLocked(k) ? `**for
       const own = c.form && o.hair === c.form.alt ? ` · strój ${c.form.label || c.form.alt}` : c.form ? "" : o.hair ? ` · włosy: ${o.hair}` : "";
       return `- \`/pic ${n} ${id}\` – ${o.label}${own}${vers.length ? ` · też ${vers.map(v => `\`${v}\``).join(", ")}` : ""}${now}`;
     });
-    const other = Object.entries(c.states).filter(([s, v]) => !v.outfit)
-      .map(([s, v]) => `\`/pic ${n} ${s}\` – ${v.label}${st[k] === s ? " **(teraz)**" : ""}`);
+    // v1.10.2: with two forms only the base names (nude, erect) are listed; the form decides the body
+    const altStates = new Set(c.form ? Object.values(c.form.swap || {}) : []);
+    const other = Object.entries(c.states).filter(([s, v]) => !v.outfit && !altStates.has(s))
+      .map(([s, v]) => `\`/pic ${n} ${s}\` – ${c.form && c.form.swap && c.form.swap[s] ? v.label.replace(/\s*\([^)]*\)\s*$/, "") + " (w obecnej formie)" : v.label}${st[k] === s || (c.form && c.form.swap && c.form.swap[s] === st[k]) ? " **(teraz)**" : ""}`);
     const hv = c.hair ? Object.keys(c.hair.variants).filter(h => !c.form || (h !== c.form.base && h !== c.form.alt)) : [];
     const hair = hv.length ? `\nFryzura: ${hv.map(h => `\`${h}\``).join(", ")} (dopisz w /pic, np. \`/pic ${n} nude ${hv[0]}\`)` : "";
     const tan = c.tan ? `\nOpalenizna: ${tanOn(k) ? "**włączona**" : "wyłączona"} – \`/pic ${n} tan\` włącza (zostaje w wątku), \`/pic tan off\` wyłącza` : "";
@@ -315,7 +325,7 @@ ${(globalThis.dbzModules || {}).session ? `**Sesja**
 - \`/zapisz\` – zapis z podsumowaniem do skopiowania, \`/wczytaj <zapis>\` – ciąg dalszy w nowym wątku; \`/wczytaj <zapis>\` + \`/start N\` – nowa scena z pamięcią poprzedniej
 - \`/etap N\`, \`/wie tak|nie\` – popraw etap lub tajemnicę; \`/start N etap X wie tak\` – scena od wybranego stanu
 ` : ""}**Inne**
-${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
+${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/pov\` – 30 gotowych ujęć (z perspektywy Rona, z jego cieniem albo sama), \`/pov N\` robi obraz\n- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
   // ---- argument parsing for /pic ----
@@ -611,8 +621,16 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   }
   const textOf = r => typeof r === "string" ? r : (r && (r.text || r.generatedText)) || "";
 
+
+  // ---- /pov: ready-made shots (v1.11.0) ----
+  // v1.11.0: the shots themselves (tags, negatives) are not in the public engine – they come from the
+  // private studio file shared/private/pov-shots.js, which build.py adds to each character (CFG.pov)
+  const POVD = CFG.pov || null;
+  const POV_SHOTS = (POVD && POVD.shots) || [];
+  const VER_RANK = { dressed: 0, topless: 1, partial: 2, nude: 3 };
+
   // ---- commands ----
-  async function cmdPic(args) {
+  async function cmdPic(args, shot) {
     const a = parsePicArgs(args);
     let present = a.named.length ? a.named : [CFG.main];
     present = keys.filter(k => present.includes(k));           // stable order
@@ -645,6 +663,19 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       const s = withVersion(k, currentOutfit(k, st[k]), v);
       if (s) st[k] = s;
     }
+    if (shot) {
+      // the shot's least undress; outfit from the story; nude = the nude state (in her form)
+      const k = CFG.main, c = CFG.chars[k];
+      const cur = verOf(k, st[k]);
+      const curRank = c.states[st[k]] && !c.states[st[k]].outfit ? 3 : (VER_RANK[cur] ?? 0);
+      if (shot.ver && VER_RANK[shot.ver] > curRank) {
+        const o = currentOutfit(k, st[k]);
+        const s = shot.ver !== "nude" && withVersion(k, o, shot.ver);
+        st[k] = s || (shot.erect && c.states.erect ? "erect" : "nude");
+      } else if (shot.ver === "nude" && shot.erect && st[k] === "nude" && c.states.erect) st[k] = "erect";
+      if (c.form) st[k] = formState(k, st[k]);
+      frame = ""; angle = "";
+    }
     if (a.place) place = a.place;                          // "/pic kitchen": the player's place wins
     if (place) saveData({ lastPlace: place });
     if (Object.keys(a.tan).length) saveData({ tan: { ...((oc.thread.customData || {}).tan || {}), ...a.tan } });
@@ -653,12 +684,46 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (new RegExp(`\\b(${ANGLES.join("|")}|pov|low angle|high angle)\\b`, "i").test(a.notes)) angle = "";   // player's angle wins
     setState(st);
     scene = cleanScene(scene, present);
-    const p = buildPrompt({ present, st, hairList: a.hair, notes: cleanScene(a.notes, present, true), scene,
+    const shotNotes = shot ? [shot.tags, shot.erect ? POVD.erectTags : "", shot.shadow ? POVD.shadowTags : ""].filter(Boolean).join(", ") : "";
+    const p = buildPrompt({ present, st, hairList: a.hair, notes: [shotNotes, cleanScene(a.notes, present, true)].filter(Boolean).join(", "), scene,
                             light: cleanScene(light, present), size: a.size, style: a.style,
                             frame, angle, place, avoid: cleanScene(avoid, present) });
+    if (shot) {
+      // Ron is never drawn: only his point of view, or only his shadow
+      let tags = p.prompt.split(/\s*,\s*/);
+      if (shot.pov && !shot.shadow) tags = tags.map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
+      // with his shadow only: nothing of him but the shadow (an act may have added 1boy / male pov)
+      if (shot.shadow) tags = tags.filter(t => !/^\(?(1boy|male pov|pov|pov hands)(:[\d.]+\))?$/i.test(t));
+      const seen = new Set();
+      p.prompt = tags.filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).join(", ");
+      p.negative += ", " + (shot.shadow ? POVD.shadowNeg : POVD.povNeg);
+      if (shot.erect && POVD.erectNeg) p.negative += ", " + POVD.erectNeg;
+    }
     let content = imageTags(p, a.copies);
-    content += `\n\n<span style="opacity:.6;font-size:85%">Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
+    content += `\n\n<span style="opacity:.6;font-size:85%">${shot ? `🎥 ${shot.n}. ${shot.label}${shot.shadow ? " (cień)" : ""} · ` : ""}Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
     sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}) } });
+  }
+
+  async function cmdPov(args) {
+    let text = " " + String(args) + " ";
+    if (!POV_SHOTS.length) { sys("Ta postać nie ma ujęć /pov (brak pliku shared/private/pov-shots.js przy budowaniu)."); return; }
+    const mN = text.match(/\s(\d{1,2})\b/);
+    if (!mN) {
+      const row = (x, i) => `\`${i + 1}\` ${x.label}`;
+      sys(`🎥 **Ujęcia** – \`/pov N\` robi obraz (strój, miejsce i światło z rozmowy). Rona nie ma na obrazie.\n\n` +
+        `**Z jego perspektywy (1–20)** – dopisz \`cień\`, żeby zamiast perspektywy był tylko jego cień, np. \`/pov 13 cień\`:\n` +
+        POV_SHOTS.map((x, i) => [x, i]).filter(([x]) => x.pov).map(([x, i]) => row(x, i)).join(" · ") +
+        `\n\n**Sama (21–30):**\n` + POV_SHOTS.map((x, i) => [x, i]).filter(([x]) => !x.pov).map(([x, i]) => row(x, i)).join(" · ") +
+        `\n\nJak przy \`/pic\` możesz dopisać uwagi i styl, np. \`/pov 24 s4, in the throne hall\`.`);
+      return;
+    }
+    const n = +mN[1];
+    if (n < 1 || n > POV_SHOTS.length) { sys(`Nie ma ujęcia ${n} – jest ${POV_SHOTS.length}. \`/pov\` pokazuje listę.`); return; }
+    text = text.replace(mN[0], " ");
+    let shadow = false;
+    text = text.replace(/(^|[\s,])(cień|cien|shadow)(?=[\s,]|$)/gi, (m, pre) => { shadow = true; return pre + " "; });
+    const base = POV_SHOTS[n - 1];
+    await cmdPic(text, { ...base, n, shadow: shadow && base.pov });
   }
 
   function cmdImg(args) {
@@ -788,7 +853,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
 
   async function onMessage({ message }) {
     if (!message || message.author !== "user") return;
-    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|forma|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
+    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|forma|pov|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
     if (!m) return;
     const cmd = m[1].toLowerCase(), args = m[2] || "";
     removeMessage(message);
@@ -807,6 +872,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     else if (cmd === "styl") cmdStyle(args);
     else if (cmd === "sekret") cmdSecret(args);
     else if (cmd === "forma") cmdForm(args);
+    else if (cmd === "pov") await cmdPov(args);
   }
 
   // for shared/code/session.js (save / load)
