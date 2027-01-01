@@ -89,6 +89,10 @@
 //    the camera and the minimum undress (ver: topless / partial / nude). Ron is never drawn: shots
 //    1-20 are from his point of view or, with "cień", only his shadow; shots 21-30 are solo. The shot
 //    list lives in the private studio (shared/private/pov-shots.js, CFG.pov), not in this public file.
+//  v1.11.1 (test 24): in a /pov shot the character's acts stay out (they turned poses around),
+//    shots can add their own negative (shot.neg), the shadow mode is replaced by "niew" – an
+//    invisible partner seen from the side (the shadow was drawn as a plain shadow on the wall),
+//    and the /pov list has one copyable line per shot.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -98,7 +102,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.11.0";
+const ENGINE_VERSION = "1.11.1";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -325,7 +329,7 @@ ${(globalThis.dbzModules || {}).session ? `**Sesja**
 - \`/zapisz\` – zapis z podsumowaniem do skopiowania, \`/wczytaj <zapis>\` – ciąg dalszy w nowym wątku; \`/wczytaj <zapis>\` + \`/start N\` – nowa scena z pamięcią poprzedniej
 - \`/etap N\`, \`/wie tak|nie\` – popraw etap lub tajemnicę; \`/start N etap X wie tak\` – scena od wybranego stanu
 ` : ""}**Inne**
-${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/pov\` – 30 gotowych ujęć (z perspektywy Rona, z jego cieniem albo sama), \`/pov N\` robi obraz\n- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
+${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/pov\` – gotowe ujęcia (z oczu Rona, z niewidzialnym partnerem albo sama), \`/pov N\` robi obraz\n- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
   // ---- argument parsing for /pic ----
@@ -521,11 +525,13 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
   const ANGLES = ["three-quarter view", "from side", "from below", "from above", "from behind", "dutch angle", "front view"];
   const ANGLE_TAGS = { "three-quarter view": "(three-quarter view:1.1), dynamic angle", "from side": "(from side:1.1), profile", "from below": "(from below:1.2), low angle", "from above": "(from above:1.2), high angle", "from behind": "(from behind:1.1), looking back", "dutch angle": "(dutch angle:1.2), dynamic angle", "front view": "" };
   const FRAMES = { "close-up": "(close-up:1.2)", "upper body": "(upper body:1.2)", "cowboy shot": "cowboy shot", "full body": "full body" };
-  function buildPrompt({ present, st, hairList, notes, scene, light, size, style, frame, angle, place, avoid }) {
+  function buildPrompt({ present, st, hairList, notes, scene, light, size, style, frame, angle, place, avoid, noActs }) {
     // where does the close-up point? the player's notes decide first, then the scene text
     // player-led picture: the notes lead, the classifier's scene steps aside
     const lead = !!(notes && notes.trim());
-    const acts = lead ? (CFG.acts || []).filter(x => x.match.test(notes)) : [];
+    // v1.11.1: a /pov shot brings complete tags, so the character's acts stay out (test 24: "anal"
+    // triggered "from behind, spread ass" and turned the missionary and the cowgirl around)
+    const acts = lead && !noActs ? (CFG.acts || []).filter(x => x.match.test(notes)) : [];
     if (lead) {
       const camera = /\b(close[- ]?up|close up|pov|from (above|below|behind|side)|angle|view|shot|portrait|full body|upper body)\b/i.test(notes)
                      || acts.some(x => x.frame);
@@ -684,23 +690,22 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (new RegExp(`\\b(${ANGLES.join("|")}|pov|low angle|high angle)\\b`, "i").test(a.notes)) angle = "";   // player's angle wins
     setState(st);
     scene = cleanScene(scene, present);
-    const shotNotes = shot ? [shot.tags, shot.erect ? POVD.erectTags : "", shot.shadow ? POVD.shadowTags : ""].filter(Boolean).join(", ") : "";
-    const p = buildPrompt({ present, st, hairList: a.hair, notes: [shotNotes, cleanScene(a.notes, present, true)].filter(Boolean).join(", "), scene,
+    const shotNotes = shot ? [shot.tags, shot.erect ? POVD.erectTags : "", shot.alt ? (shot.altTags || POVD.altTags) : ""].filter(Boolean).join(", ") : "";
+    const p = buildPrompt({ present, st, hairList: a.hair, notes: [shotNotes, cleanScene(a.notes, present, true)].filter(Boolean).join(", "), noActs: !!shot, scene,
                             light: cleanScene(light, present), size: a.size, style: a.style,
                             frame, angle, place, avoid: cleanScene(avoid, present) });
     if (shot) {
-      // Ron is never drawn: only his point of view, or only his shadow
+      // Ron is never drawn: his point of view, or (v1.11.1, "niew") an invisible partner seen from the side
       let tags = p.prompt.split(/\s*,\s*/);
-      if (shot.pov && !shot.shadow) tags = tags.map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
-      // with his shadow only: nothing of him but the shadow (an act may have added 1boy / male pov)
-      if (shot.shadow) tags = tags.filter(t => !/^\(?(1boy|male pov|pov|pov hands)(:[\d.]+\))?$/i.test(t));
+      if (shot.pov && !shot.alt) tags = tags.map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
+      if (shot.alt) tags = tags.filter(t => !/^\(?(1boy|male pov|pov|pov hands|looking at viewer|looking up at viewer|looking down at viewer)(:[\d.]+\))?$/i.test(t)).map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
       const seen = new Set();
       p.prompt = tags.filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).join(", ");
-      p.negative += ", " + (shot.shadow ? POVD.shadowNeg : POVD.povNeg);
+      p.negative += ", " + (shot.alt ? POVD.altNeg : POVD.povNeg) + (shot.neg ? ", " + shot.neg : "");
       if (shot.erect && POVD.erectNeg) p.negative += ", " + POVD.erectNeg;
     }
     let content = imageTags(p, a.copies);
-    content += `\n\n<span style="opacity:.6;font-size:85%">${shot ? `🎥 ${shot.n}. ${shot.label}${shot.shadow ? " (cień)" : ""} · ` : ""}Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
+    content += `\n\n<span style="opacity:.6;font-size:85%">${shot ? `🎥 ${shot.n}. ${shot.label}${shot.alt ? " (niewidzialny)" : ""} · ` : ""}Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
     sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}) } });
   }
 
@@ -709,21 +714,22 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     if (!POV_SHOTS.length) { sys("Ta postać nie ma ujęć /pov (brak pliku shared/private/pov-shots.js przy budowaniu)."); return; }
     const mN = text.match(/\s(\d{1,2})\b/);
     if (!mN) {
-      const row = (x, i) => `\`${i + 1}\` ${x.label}`;
-      sys(`🎥 **Ujęcia** – \`/pov N\` robi obraz (strój, miejsce i światło z rozmowy). Rona nie ma na obrazie.\n\n` +
-        `**Z jego perspektywy (1–20)** – dopisz \`cień\`, żeby zamiast perspektywy był tylko jego cień, np. \`/pov 13 cień\`:\n` +
-        POV_SHOTS.map((x, i) => [x, i]).filter(([x]) => x.pov).map(([x, i]) => row(x, i)).join(" · ") +
-        `\n\n**Sama (21–30):**\n` + POV_SHOTS.map((x, i) => [x, i]).filter(([x]) => !x.pov).map(([x, i]) => row(x, i)).join(" · ") +
-        `\n\nJak przy \`/pic\` możesz dopisać uwagi i styl, np. \`/pov 24 s4, in the throne hall\`.`);
+      // v1.11.1: one shot per line, ready to copy
+      const line = (x, i) => x.pov ? `\`/pov ${i + 1}\` · \`/pov ${i + 1} niew\` – ${x.label}` : `\`/pov ${i + 1}\` – ${x.label}`;
+      const all = POV_SHOTS.map((x, i) => [x, i]);
+      sys(`🎥 **Ujęcia** – strój, miejsce i światło z rozmowy; Rona nie ma na obrazie.\n` +
+        `\`/pov N\` = z jego oczu, \`/pov N niew\` = z boku, z niewidzialnym partnerem. Uwagi i styl jak przy \`/pic\`, np. \`/pov 24 s4, in the throne hall\`.\n\n` +
+        `**Z nim**\n` + all.filter(([x]) => x.pov).map(([x, i]) => line(x, i)).join("\n") +
+        `\n\n**Sama**\n` + all.filter(([x]) => !x.pov).map(([x, i]) => line(x, i)).join("\n"));
       return;
     }
     const n = +mN[1];
     if (n < 1 || n > POV_SHOTS.length) { sys(`Nie ma ujęcia ${n} – jest ${POV_SHOTS.length}. \`/pov\` pokazuje listę.`); return; }
     text = text.replace(mN[0], " ");
-    let shadow = false;
-    text = text.replace(/(^|[\s,])(cień|cien|shadow)(?=[\s,]|$)/gi, (m, pre) => { shadow = true; return pre + " "; });
+    let alt = false;   // "niew" (invisible partner); "cień" still works as an alias
+    text = text.replace(/(^|[\s,])(niewidzialny|niewidzialna|niew|invisible|cień|cien|shadow)(?=[\s,]|$)/gi, (m, pre) => { alt = true; return pre + " "; });
     const base = POV_SHOTS[n - 1];
-    await cmdPic(text, { ...base, n, shadow: shadow && base.pov });
+    await cmdPic(text, { ...base, n, alt: alt && base.pov });
   }
 
   function cmdImg(args) {
