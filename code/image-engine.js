@@ -95,6 +95,12 @@
 //    and the /pov list has one copyable line per shot.
 //  v1.11.2 (test 25): shots marked hideOwn (she pleasures him) drop her own anatomy tags from the
 //    outfit (the pattern comes from the private file), so the model draws his and not hers.
+//  v1.12.0 (player 2027-01-02): /włosy – armpit and pubic hair chosen per thread (options and words in
+//    the private file shared/private/body-hair.js, colour per character in CFG.chars[k].bodyHair);
+//    the character's own hair tags are swapped where they show. Tan and body hair are kept in the /pic
+//    messages as well, because the thread's customData is not always saved.
+//  v1.12.1 (test 27, Chi-Chi): once /włosy changes one part, the other part is drawn as the
+//    character's default (CFG.chars[k].bodyHair.armpit / .pubic), so armpit hair no longer spills.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -104,7 +110,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.11.2";
+const ENGINE_VERSION = "1.12.1";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -227,7 +233,15 @@ const ENG = (() => {
     if (!c.outfits) return null;
     return outfitOf(k, s) || ((oc.thread.customData || {}).lastOutfit || {})[k] || outfitOf(k, c.defaultState);
   }
-  const tanOn = k => !!(((oc.thread.customData || {}).tan || {})[k]);
+  // v1.12.0: tan and body hair are kept in the /pic messages too (the thread's customData is not always saved)
+  const lastData = key => { const m = [...oc.thread.messages].reverse().find(m => m.customData && m.customData[key] !== undefined);
+    return m ? m.customData[key] : undefined; };
+  const tanData = () => (oc.thread.customData || {}).tan || lastData("tan") || {};
+  const tanOn = k => !!tanData()[k];
+  // ---- body hair (v1.12.0): options in the private file (CFG.bodyHair), colour per character ----
+  const BH = CFG.bodyHair || null;
+  const bhData = () => (oc.thread.customData || {}).bodyHair || lastData("bodyHair") || {};
+  const bhOf = k => bhData()[k] || {};
   // ---- two forms (optional CFG.chars[k].form) ----
   const lastMsgData = key => { const m = [...oc.thread.messages].reverse().find(m => m.customData && m.customData[key] !== undefined);
     return m ? m.customData[key] : undefined; };
@@ -331,7 +345,7 @@ ${(globalThis.dbzModules || {}).session ? `**Sesja**
 - \`/zapisz\` – zapis z podsumowaniem do skopiowania, \`/wczytaj <zapis>\` – ciąg dalszy w nowym wątku; \`/wczytaj <zapis>\` + \`/start N\` – nowa scena z pamięcią poprzedniej
 - \`/etap N\`, \`/wie tak|nie\` – popraw etap lub tajemnicę; \`/start N etap X wie tak\` – scena od wybranego stanu
 ` : ""}**Inne**
-${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/pov\` – gotowe ujęcia (z oczu Rona, z niewidzialnym partnerem albo sama), \`/pov N\` robi obraz\n- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
+${keys.some(k => CFG.chars[k].form) ? `- \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.alt}\` / \`/forma ${CFG.chars[keys.find(k => CFG.chars[k].form)].form.base}\` – forma na obrazach (zostaje w wątku; klasyfikator też ją zmienia)\n` : ""}- \`/włosy\` – owłosienie pod pachami i łonowe (do wyboru, zostaje w wątku)\n- \`/pov\` – gotowe ujęcia (z oczu Rona, z niewidzialnym partnerem albo sama), \`/pov N\` robi obraz\n- \`/stany\` – stroje z gotowymi komendami${Object.keys(PLACES).length ? ", \`/miejsca\` – znane miejsca" : ""}, \`/komendy\` – ta lista, \`/ping\` – wersje, \`/lore\` – lorebook (Perchance)`;
   }
 
   // ---- argument parsing for /pic ----
@@ -686,7 +700,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     }
     if (a.place) place = a.place;                          // "/pic kitchen": the player's place wins
     if (place) saveData({ lastPlace: place });
-    if (Object.keys(a.tan).length) saveData({ tan: { ...((oc.thread.customData || {}).tan || {}), ...a.tan } });
+    if (Object.keys(a.tan).length) saveData({ tan: { ...tanData(), ...a.tan } });
     const fm = a.notes.match(/\b(close-up|close up|upper body|cowboy shot|full body)\b/i);   // player's framing wins
     if (fm) frame = fm[1].toLowerCase().replace("close up", "close-up");
     if (new RegExp(`\\b(${ANGLES.join("|")}|pov|low angle|high angle)\\b`, "i").test(a.notes)) angle = "";   // player's angle wins
@@ -712,9 +726,52 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       p.negative += ", " + (shot.alt ? POVD.altNeg : POVD.povNeg) + (shot.neg ? ", " + shot.neg : "") + (shot.hideOwn && POVD.hideOwnNeg ? ", " + POVD.hideOwnNeg : "");
       if (shot.erect && POVD.erectNeg) p.negative += ", " + POVD.erectNeg;
     }
+    // body hair chosen by the player (/włosy): her own hair tags out, the chosen ones in – where they show
+    const mk = CFG.main, bh = BH && present.includes(mk) ? bhOf(mk) : {};
+    if (BH && (bh.armpit || bh.pubic)) {
+      const col = (CFG.chars[mk].bodyHair || {}).color || "";
+      const fill = x => String(x || "").replace(/\{c\}/g, col);
+      let tags = p.prompt.split(/\s*,\s*/), negs = p.negative.split(/\s*,\s*/);
+      const sd = CFG.chars[mk].states[st[mk]] || {};
+      const bare = !sd.outfit || ["partial", "nude"].includes(verOf(mk, st[mk]));
+      // v1.12.1 (test 27): the part she did not change is drawn as the character's default (bodyHair.armpit /
+      // .pubic), otherwise the chosen armpit hair spilled over the crotch of a shaved character
+      const dflt = CFG.chars[mk].bodyHair || {};
+      for (const part of ["armpit", "pubic"]) {
+        const key = bh[part] || dflt[part];
+        const opt = key && BH[part][key];
+        if (!opt) continue;
+        const re = new RegExp(BH.strip[part], "i");
+        const had = tags.some(t => re.test(t));
+        tags = tags.filter(t => !re.test(t)); negs = negs.filter(t => !re.test(t));
+        const shows = part === "pubic" ? (had || bare) : (had || bare || verOf(mk, st[mk]) === "topless");
+        if (shows) { tags.push(fill(opt.tags)); if (opt.neg) negs.push(fill(opt.neg)); }
+      }
+      p.prompt = tags.join(", "); p.negative = negs.join(", ");
+    }
     let content = imageTags(p, a.copies);
     content += `\n\n<span style="opacity:.6;font-size:85%">${shot ? `🎥 ${shot.n}. ${shot.label}${shot.alt ? " (niewidzialny)" : ""} · ` : ""}Stan: ${keys.map(k => `${k}=${st[k]}${CFG.chars[k].tan && tanOn(k) ? " +opalenizna" : ""}${CFG.chars[k].form ? ` (forma: ${formOf(k)})` : ""}`).join(", ")}${place && PLACES[place] ? ` · miejsce: ${place}` : ""}${CFG.secret ? ` · tajemnica: ${secretKnown() ? "odkryta" : "ukryta"}` : ""}${a.unknown.length ? ` · nieznane tokeny: ${a.unknown.join(", ")} (zobacz /stany)` : ""}</span>`;
-    sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}) } });
+    sys(content, { customData: { pic: true, state: { ...st }, ...(place ? { place } : {}), ...(keys.some(k => CFG.chars[k].form) ? formCD() : {}), tan: { ...tanData() }, bodyHair: { ...bhData() } } });
+  }
+
+  function cmdHair(args) {
+    const k = CFG.main, c = CFG.chars[k];
+    if (!BH) { sys("Ta postać nie ma opcji owłosienia (brak pliku shared/private/body-hair.js przy budowaniu)."); return; }
+    const a = " " + String(args).toLowerCase() + " ";
+    const part = /\s(pachy|pacha|armpits?)\s/.test(a) ? "armpit" : /\s(łono|lono|pubic)\s/.test(a) ? "pubic" : null;
+    const cur = { ...bhOf(k) };
+    if (/\s(reset|domyślne|domyslne)\s/.test(a)) { if (part) delete cur[part]; else { delete cur.armpit; delete cur.pubic; } }
+    else if (part) {
+      const key = Object.keys(BH[part]).find(o => a.includes(" " + o + " ") || a.includes(" " + (BH[part][o].alias || "\u0000") + " "));
+      if (key) cur[part] = key;
+    }
+    const all = { ...bhData(), [k]: cur };
+    saveData({ bodyHair: all });
+    const opts = part2 => Object.keys(BH[part2]).map(o => `\`${o}\``).join(", ");
+    const now = part2 => cur[part2] ? `**${cur[part2]}**` : `domyślne${(c.bodyHair || {})[part2] ? ` (${c.bodyHair[part2]})` : " (jak w postaci)"}`;
+    sys(`✂️ **Owłosienie (${k})** – pachy: ${now("armpit")}, łono: ${now("pubic")}. Zostaje w wątku, działa na obrazach, gdzie widać.\n` +
+      `- \`/włosy pachy <opcja>\` – ${opts("armpit")}\n- \`/włosy łono <opcja>\` – ${opts("pubic")}\n- \`/włosy reset\` – jak w postaci (albo \`/włosy łono reset\`)`,
+      { customData: { bodyHair: all } });
   }
 
   async function cmdPov(args) {
@@ -867,7 +924,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
 
   async function onMessage({ message }) {
     if (!message || message.author !== "user") return;
-    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|forma|pov|sceny|start|komendy|pomoc)\b\s*([\s\S]*)$/i);
+    const m = String(message.content || "").trim().match(/^\/(pic|img|stany|stroje|miejsca|ping|otwarcie|styl|sekret|forma|pov|włosy|wlosy|sceny|start|komendy|pomoc)(?![\p{L}\d])\s*([\s\S]*)$/iu);
     if (!m) return;
     const cmd = m[1].toLowerCase(), args = m[2] || "";
     removeMessage(message);
@@ -887,6 +944,7 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
     else if (cmd === "sekret") cmdSecret(args);
     else if (cmd === "forma") cmdForm(args);
     else if (cmd === "pov") await cmdPov(args);
+    else if (cmd === "włosy" || cmd === "wlosy") cmdHair(args);
   }
 
   // for shared/code/session.js (save / load)
