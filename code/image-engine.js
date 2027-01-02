@@ -93,6 +93,8 @@
 //    shots can add their own negative (shot.neg), the shadow mode is replaced by "niew" – an
 //    invisible partner seen from the side (the shadow was drawn as a plain shadow on the wall),
 //    and the /pov list has one copyable line per shot.
+//  v1.11.2 (test 25): shots marked hideOwn (she pleasures him) drop her own anatomy tags from the
+//    outfit (the pattern comes from the private file), so the model draws his and not hers.
 //  v1.9.2: "/wczytaj …" then "/start N" (before writing anything) = a new scene with the saved story
 //  as background memory: the continuation is dropped, the summary stays as an AI-only memory note
 //  and the saved stage / secret are kept (unless "etap X" / "wie tak|nie" are given).
@@ -102,7 +104,7 @@
 //  Commands: /pic, /img, /stany, /styl, /sekret, /otwarcie, /ping
 // =====================================================================
 
-const ENGINE_VERSION = "1.11.1";
+const ENGINE_VERSION = "1.11.2";
 const ENG = (() => {
   const keys = Object.keys(CFG.chars);
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -699,9 +701,15 @@ Clothing rules: "dressed" = normal clothes; "partial" = clothes half off or open
       let tags = p.prompt.split(/\s*,\s*/);
       if (shot.pov && !shot.alt) tags = tags.map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
       if (shot.alt) tags = tags.filter(t => !/^\(?(1boy|male pov|pov|pov hands|looking at viewer|looking up at viewer|looking down at viewer)(:[\d.]+\))?$/i.test(t)).map(t => t === "(solo:1.3)" ? "(solo focus:1.3)" : t);
+      // v1.11.2 (test 25): in shots where she pleasures him (hideOwn) her own anatomy tags from the outfit
+      // are dropped, otherwise the model draws her instead of him (the words come from the private file)
+      if (shot.hideOwn && POVD.ownRe) {
+        const own = new RegExp(POVD.ownRe, "i"), mine = new Set(shotNotes.split(/\s*,\s*/));
+        tags = tags.filter(t => !own.test(t) || mine.has(t));
+      }
       const seen = new Set();
       p.prompt = tags.filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).join(", ");
-      p.negative += ", " + (shot.alt ? POVD.altNeg : POVD.povNeg) + (shot.neg ? ", " + shot.neg : "");
+      p.negative += ", " + (shot.alt ? POVD.altNeg : POVD.povNeg) + (shot.neg ? ", " + shot.neg : "") + (shot.hideOwn && POVD.hideOwnNeg ? ", " + POVD.hideOwnNeg : "");
       if (shot.erect && POVD.erectNeg) p.negative += ", " + POVD.erectNeg;
     }
     let content = imageTags(p, a.copies);
